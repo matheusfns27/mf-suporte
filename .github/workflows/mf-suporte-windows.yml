@@ -223,9 +223,12 @@ jobs:
         shell: bash
         run: |
           sed -i '/dpiAware/d' res/manifest.xml
+          # O instalador copia a pasta e procura {APP_NAME}.exe (atalho, serviço, taskkill):
+          # o executável precisa se chamar MFSuporte.exe antes de empacotar.
+          mv ./rustdesk/rustdesk.exe ./rustdesk/MFSuporte.exe
           pushd ./libs/portable
           pip3 install -r requirements.txt
-          python3 ./generate.py -f ../../rustdesk/ -o . -e ../../rustdesk/rustdesk.exe
+          python3 ./generate.py -f ../../rustdesk/ -o . -e ../../rustdesk/MFSuporte.exe
           popd
           mv ./target/release/rustdesk-portable-packer.exe ./MFSuporte-x86_64.exe
 
