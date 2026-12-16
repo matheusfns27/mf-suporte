@@ -2515,7 +2515,36 @@ pub fn rustdesk_interval(i: Interval) -> ThrottledInterval {
     ThrottledInterval::new(i)
 }
 
+// ── MF Suporte (fork MFSolution) ────────────────────────────────────────────────────────────
+// Marca, servidor e chave embutidos no código, no lugar do custom.txt assinado (exclusivo do
+// RustDesk Server Pro). Com o nome diferente de "RustDesk", is_custom_client() fica verdadeiro:
+// isso desliga a busca de atualização no rustdesk.com e troca "RustDesk" pelo nome nos textos.
+// O nome só pode ter letras, números e hífen: vira o nome do .exe instalado, do serviço do
+// Windows, da pasta de configuração e do link "mfsuporte://".
+pub const MF_APP_NAME: &str = "MFSuporte";
+pub const MF_SERVER: &str = "rd.mfsolution.tech";
+// Chave PÚBLICA do servidor (a privada fica só na VPS). Trocar aqui se o servidor for recriado.
+pub const MF_PUB_KEY: &str = "oiKjFaNUc70z7hZSIr2EInKbrZaw2V4l884iKjMY3V8=";
+
+fn apply_mf_suporte() {
+    *config::APP_NAME.write().unwrap() = MF_APP_NAME.to_owned();
+    *config::PROD_RENDEZVOUS_SERVER.write().unwrap() = MF_SERVER.to_owned();
+    // OVERWRITE = valor forçado: o usuário não consegue apontar o programa para outro servidor.
+    let mut forcar = config::OVERWRITE_SETTINGS.write().unwrap();
+    forcar.insert(keys::OPTION_CUSTOM_RENDEZVOUS_SERVER.to_owned(), MF_SERVER.to_owned());
+    forcar.insert(keys::OPTION_RELAY_SERVER.to_owned(), MF_SERVER.to_owned());
+    forcar.insert(keys::OPTION_KEY.to_owned(), MF_PUB_KEY.to_owned());
+    forcar.insert(keys::OPTION_ALLOW_AUTO_UPDATE.to_owned(), "N".to_owned());
+}
+
 pub fn load_custom_client() {
+    // MF Suporte: a marca embutida substitui o custom.txt (que nunca é lido neste fork).
+    apply_mf_suporte();
+}
+
+// Original do RustDesk, mantida sem uso para facilitar a junção com as versões novas.
+#[allow(dead_code)]
+fn load_custom_client_rustdesk() {
     #[cfg(debug_assertions)]
     if let Ok(data) = std::fs::read_to_string("./custom.txt") {
         read_custom_client(data.trim());
