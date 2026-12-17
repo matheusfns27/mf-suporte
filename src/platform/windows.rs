@@ -118,8 +118,8 @@ use installer_shell::{
     staged_tray_shortcut_commands, validate_install_value,
 };
 pub use verified_update::{
-    copy_and_verify_update_file_sha256, schedule_current_verified_update_file_cleanup,
-    update_to_verified, VerifiedUpdateFile,
+    copy_and_verify_update_file_sha256, launch_verified_exe_update_as_system,
+    schedule_current_verified_update_file_cleanup, update_to_verified, VerifiedUpdateFile,
 };
 
 pub const FLUTTER_RUNNER_WIN32_WINDOW_CLASS: &'static str = "FLUTTER_RUNNER_WIN32_WINDOW"; // main window, install window
@@ -2074,10 +2074,15 @@ fn get_public_base_dir() -> PathBuf {
 }
 
 #[inline]
+// MF Suporte: pasta própria (derivada do nome do app, ex.: C:\ProgramData\MFSuporte\
+// MFSuporteCustomClientStaging), separada da do RustDesk oficial. O processo que agenda e o que
+// executa o `--update` usam o mesmo nome embutido. O MF Suporte não lê custom.txt
+// (load_custom_client usa a marca embutida), então o conteúdo desta pasta não muda nada.
 pub fn get_custom_client_staging_dir() -> PathBuf {
+    let app_name = crate::get_app_name();
     get_public_base_dir()
-        .join("RustDesk")
-        .join("RustDeskCustomClientStaging")
+        .join(&app_name)
+        .join(format!("{app_name}CustomClientStaging"))
 }
 
 /// Removes the custom client staging directory.
@@ -2097,6 +2102,11 @@ pub fn get_custom_client_staging_dir() -> PathBuf {
 ///   or environment variable during update installation. Then no staging directory is needed.
 #[inline]
 pub fn remove_custom_client_staging_dir(staging_dir: &Path) -> ResultType<bool> {
+    // MF Suporte: a marca é embutida (apply_mf_suporte) e custom.txt nunca é lido; a pasta de
+    // staging em ProgramData não é usada, para o SYSTEM não seguir junção criada por usuário comum.
+    if crate::is_custom_client() {
+        return Ok(false);
+    }
     if !staging_dir.exists() {
         return Ok(false);
     }
@@ -2126,6 +2136,10 @@ pub fn remove_custom_client_staging_dir(staging_dir: &Path) -> ResultType<bool> 
 //    (e.g., is a symlink or has invalid contents).
 // 3. Err if any unexpected error occurs during file operations.
 pub fn prepare_custom_client_update() -> ResultType<bool> {
+    // MF Suporte: nada a preparar (ver remove_custom_client_staging_dir).
+    if crate::is_custom_client() {
+        return Ok(true);
+    }
     let custom_client_staging_dir = get_custom_client_staging_dir();
     let current_exe = std::env::current_exe()?;
     let current_exe_dir = current_exe
@@ -3944,6 +3958,11 @@ fn kill_process_by_pids(name: &str, pids: Vec<Pid>) -> ResultType<()> {
 pub fn handle_custom_client_staging_dir_before_update(
     custom_client_staging_dir: &PathBuf,
 ) -> ResultType<()> {
+    // MF Suporte: nada a copiar para staging (ver remove_custom_client_staging_dir).
+    if crate::is_custom_client() {
+        let _ = custom_client_staging_dir;
+        return Ok(());
+    }
     let Some(current_exe_dir) = std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(|p| p.to_path_buf()))

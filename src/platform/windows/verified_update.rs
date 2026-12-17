@@ -94,6 +94,68 @@ fn launch_verified_exe(exe: &str, expected_sha256: &str) -> ResultType<()> {
     )
 }
 
+/// MF Suporte: atualização automática pelo serviço (processo `--server`, SYSTEM).
+///
+/// Antes, a cópia verificada ficava em `%TEMP%` do SYSTEM (C:\Windows\Temp), onde um usuário
+/// comum pode criar arquivos: uma DLL plantada ao lado seria carregada pelo executável rodando
+/// como SYSTEM. Agora o executável é copiado para uma pasta protegida nova
+/// (`<Windows>\Temp\rustdesk-install-<uuid>.stage\rustdesk-install-<uuid>.exe`, criada por
+/// `ProtectedInstallFile` com DACL protegida: só SYSTEM e Administradores; o dono, que aqui é o
+/// próprio SYSTEM, só lê/cria), o sha256 é conferido NA CÓPIA protegida e é ela que roda, com
+/// `--update`, na sessão do usuário. Usuário comum não tem nenhuma permissão nessa pasta.
+pub fn launch_verified_exe_update_as_system(
+    exe: &str,
+    expected_sha256: &str,
+    expected_size: u64,
+    session_id: u32,
+) -> ResultType<()> {
+    // A proteção depende de quem cria a pasta ser SYSTEM (dono = conta privilegiada).
+    if !super::is_root() {
+        bail!("Automatic update must run as SYSTEM");
+    }
+    let mut update = ProtectedInstallFile::copy_verified_with_extension(
+        Path::new(exe),
+        expected_sha256,
+        "exe",
+    )?;
+    let size = std::fs::metadata(update.path())?.len();
+    if size != expected_size {
+        bail!(
+            "Protected update file size mismatch: expected {}, got {}",
+            expected_size,
+            size
+        );
+    }
+    let path = update
+        .path()
+        .to_str()
+        .ok_or_else(|| anyhow!("Invalid protected update file path"))?
+        .to_owned();
+    if path.contains('"') {
+        bail!("Invalid protected update file path: {}", path);
+    }
+    // Fecha o handle de DELETE (a ACL continua protegendo o arquivo) para o Windows poder
+    // abrir a imagem, como o caminho da tela faz antes do cmd.
+    update.release();
+    let handle = super::launch_privileged_process(session_id, &format!("\"{path}\" --update"))?;
+    if handle.is_null() {
+        bail!("Failed to launch the protected update file");
+    }
+    unsafe {
+        winapi::um::handleapi::CloseHandle(handle);
+    }
+    // O processo novo encerra este serviço; o arquivo e a pasta (só SYSTEM/Administradores)
+    // ficam agendados para apagar no próximo reinício, se o Drop abaixo não conseguir.
+    if let Err(err) = schedule_file_removal_on_reboot(update.path()) {
+        log::warn!("{}", err);
+    }
+    if let Err(err) = schedule_file_removal_on_reboot(update.directory()) {
+        log::warn!("{}", err);
+    }
+    drop(update);
+    Ok(())
+}
+
 fn verified_msi_install_commands(msi: &Path, quiet: bool) -> ResultType<String> {
     use windows::Win32::Foundation::{
         ERROR_SUCCESS, ERROR_SUCCESS_REBOOT_INITIATED, ERROR_SUCCESS_REBOOT_REQUIRED,

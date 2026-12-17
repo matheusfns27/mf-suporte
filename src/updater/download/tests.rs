@@ -62,3 +62,43 @@ fn verified_download_replaces_symlink_without_touching_target() {
         .is_symlink());
     std::fs::remove_dir_all(&test_dir).unwrap();
 }
+
+// MF Suporte: executável com sha256 ou tamanho diferente do assinado não é gravado.
+#[test]
+fn verified_download_rejects_wrong_sha256_or_size() {
+    let test_dir = std::env::temp_dir().join(format!(
+        "mfsuporte-updater-wrong-sha256-test-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&test_dir);
+    std::fs::create_dir_all(&test_dir).unwrap();
+    let final_path = test_dir.join("MFSuporte-x86_64.exe");
+
+    // sha256 de "rustdesk", mas o conteúdo baixado é outro.
+    let mut data: &[u8] = b"mfsupor7";
+    let wrong_sha = write_verified_update_artifact(
+        &final_path,
+        &mut data,
+        8,
+        "304ca1638c5effa6832e0e15b958a8f74847efe4df9c3f3187216e921c168fed",
+    );
+    let wrong_sha_left_file = final_path.exists();
+
+    // Conteúdo certo, tamanho diferente do assinado.
+    let mut data: &[u8] = b"rustdesk";
+    let wrong_size = write_verified_update_artifact(
+        &final_path,
+        &mut data,
+        9,
+        "304ca1638c5effa6832e0e15b958a8f74847efe4df9c3f3187216e921c168fed",
+    );
+    let wrong_size_left_file = final_path.exists();
+    let leftovers = std::fs::read_dir(&test_dir).unwrap().count();
+    std::fs::remove_dir_all(&test_dir).unwrap();
+
+    assert!(wrong_sha.is_err());
+    assert!(!wrong_sha_left_file);
+    assert!(wrong_size.is_err());
+    assert!(!wrong_size_left_file);
+    assert_eq!(0, leftovers);
+}

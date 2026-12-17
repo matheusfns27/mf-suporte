@@ -11,28 +11,35 @@ use serde_derive::Deserialize;
 use std::sync::OnceLock;
 
 mod artifact;
+mod mf;
 
 #[cfg(target_os = "macos")]
 mod offline;
 
 use artifact::{validate_artifact, validate_artifact_file_name, ArtifactUrlPolicy};
 
+pub(crate) use mf::{verify_mf_update_metadata, MfVerifiedRelease};
+
 #[cfg(target_os = "macos")]
 pub(crate) use offline::{verify_offline_update_metadata, OfflineUpdateMetadataRequirements};
 
-const UPDATE_METADATA_SIGNATURE_CONTEXT: &[u8] = b"RustDesk update metadata v1\n";
-const UPDATE_APP: &str = "rustdesk";
-pub(crate) const PUBLIC_UPDATE_PACKAGE_ID: &str = "rustdesk";
+// MF Suporte: contexto, app e pacote próprios. Metadados assinados para o RustDesk (outro
+// contexto, outra chave) nunca são aceitos.
+const UPDATE_METADATA_SIGNATURE_CONTEXT: &[u8] = b"MFSuporte update metadata v1\n";
+const UPDATE_APP: &str = "mfsuporte";
+pub(crate) const PUBLIC_UPDATE_PACKAGE_ID: &str = "mfsuporte";
 const METADATA_SCHEMA_VERSION: u32 = 1;
 const SIGNATURE_SCHEMA_VERSION: u32 = 1;
 const SIGNATURE_ALGORITHM: &str = "ed25519";
 
+// Chave PÚBLICA de atualização da MFSolution (base64 apVktIoK/P3iSz8AwBwSxJm9PiyyFdayM6MP6Z45LfE=).
+// A privada fica só no PC do Matheus; a chave do RustDesk foi removida de propósito.
 const TRUSTED_UPDATE_KEYS: &[TrustedUpdateKey] = &[TrustedUpdateKey {
-    key_id: "2026-ed25519-main",
+    key_id: "2026-mfsuporte-ed25519",
     algorithm: SIGNATURE_ALGORITHM,
     public_key: [
-        52, 214, 32, 65, 191, 134, 137, 75, 157, 74, 67, 221, 150, 161, 118, 215, 218, 35, 236,
-        156, 127, 120, 133, 156, 197, 141, 37, 22, 47, 106, 181, 177,
+        106, 149, 100, 180, 138, 10, 252, 253, 226, 75, 63, 0, 192, 28, 18, 196, 153, 189, 62,
+        44, 178, 21, 214, 178, 51, 163, 15, 233, 158, 57, 45, 241,
     ],
 }];
 
@@ -79,14 +86,6 @@ pub(crate) struct UpdateArtifactQuery<'a> {
     pub platform: &'a str,
     pub arch: &'a str,
     pub format: &'a str,
-}
-
-#[derive(Clone, Copy)]
-pub(crate) struct UpdateMetadataRequirements<'a> {
-    pub expected_version: &'a str,
-    pub expected_release_id: &'a str,
-    pub expected_artifact_url_prefix: &'a str,
-    pub artifact: UpdateArtifactQuery<'a>,
 }
 
 #[derive(Clone)]
@@ -145,29 +144,8 @@ fn verify_update_metadata_with_options(
     })
 }
 
-pub(crate) fn verify_update_metadata(
-    metadata_bytes: &[u8],
-    signature_bytes: &[u8],
-    requirements: UpdateMetadataRequirements<'_>,
-) -> ResultType<VerifiedUpdateArtifact> {
-    let artifact_url_policy =
-        ArtifactUrlPolicy::ExactPrefix(requirements.expected_artifact_url_prefix);
-    let metadata_requirements = MetadataRequirements {
-        expected_version: requirements.expected_version,
-        expected_release_id: requirements.expected_release_id,
-        artifact: requirements.artifact,
-    };
-    verify_update_metadata_with_options(
-        metadata_bytes,
-        signature_bytes,
-        VerificationOptions {
-            requirements: metadata_requirements,
-            expected_package_id: PUBLIC_UPDATE_PACKAGE_ID,
-            artifact_url_policy,
-            trusted_keys: TRUSTED_UPDATE_KEYS,
-        },
-    )
-}
+// MF Suporte: a verificação online passa só por mf::verify_mf_update_metadata, que fixa o
+// prefixo da URL no repositório do fork (a função genérica do RustDesk foi removida).
 
 fn validate_signature_schema(signature: &UpdateSignature) -> ResultType<()> {
     if signature.schema_version != SIGNATURE_SCHEMA_VERSION {
@@ -265,7 +243,6 @@ fn select_artifact<'a>(
     Ok(artifact)
 }
 
-#[cfg(target_os = "macos")]
 #[cfg(test)]
 #[path = "update_metadata_tests.rs"]
 mod tests;

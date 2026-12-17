@@ -3,6 +3,8 @@ name: MF Suporte - Windows x64
 # Compila só o MF Suporte (Flutter) para Windows x64 e, na tag mf-v*, publica
 # MFSuporte-x86_64.exe nas releases deste repositório.
 # Adaptado de flutter-build.yml (RustDesk 1.5.5, AGPL-3.0). Sem assinatura, MSI, SBOM nem segredos.
+# Os metadados da atualização automática (mfsuporte-update.json + .sig) NÃO são gerados aqui:
+# são assinados à mão no PC do Matheus e enviados depois (ferramentas/LEIA-ME-atualizacao.md).
 
 on:
   workflow_dispatch:
@@ -10,8 +12,9 @@ on:
     tags:
       - "mf-v*"
 
+# Só leitura por padrão; o job de build recebe o que precisa (release e atestação).
 permissions:
-  contents: write
+  contents: read
 
 env:
   SCITER_RUST_VERSION: "1.75" # versão de Rust usada pelo build Flutter do Windows (igual ao original)
@@ -24,11 +27,15 @@ env:
 
 jobs:
   generate-bridge:
+    permissions:
+      contents: read
     uses: ./.github/workflows/bridge.yml
     with:
       use-cache: false
 
   build-RustDeskTempTopMostWindow:
+    permissions:
+      contents: read
     uses: ./.github/workflows/third-party-RustDeskTempTopMostWindow.yml
     with:
       upload-artifact: true
@@ -41,6 +48,10 @@ jobs:
     name: x86_64-pc-windows-msvc
     needs: [build-RustDeskTempTopMostWindow, generate-bridge]
     runs-on: windows-2022
+    # Só leitura: as actions de terceiros deste job (LLVM, Flutter, vcpkg) não recebem token
+    # de escrita nem OIDC. Atestação e release ficam no job "publicar", que só baixa o artefato.
+    permissions:
+      contents: read
     env:
       TARGET: x86_64-pc-windows-msvc
       FLUTTER_ARCH: x64
@@ -52,6 +63,31 @@ jobs:
         with:
           persist-credentials: false
           submodules: recursive
+
+      # A tag publicada precisa ser mf-v<VERSION>-r<MF_RELEASE> (constante em src/common.rs):
+      # é o N assinado que o programa compara com o MF_RELEASE do executável instalado.
+      - name: Conferir tag com a versão do código
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo_version=$(sed -nE 's/^version = "([^"]+)".*/\1/p' Cargo.toml | head -n 1)
+          if [ "$cargo_version" != "$VERSION" ]; then
+            echo "::error::Cargo.toml tem a versão '$cargo_version', o workflow espera '$VERSION'"
+            exit 1
+          fi
+          linhas=$(grep -cE '^pub const MF_RELEASE: u32 = [0-9]+;' src/common.rs || true)
+          if [ "$linhas" != "1" ]; then
+            echo "::error::MF_RELEASE não encontrado (ou repetido) em src/common.rs"
+            exit 1
+          fi
+          mf_release=$(sed -nE 's/^pub const MF_RELEASE: u32 = ([0-9]+);.*/\1/p' src/common.rs)
+          esperado="mf-v${VERSION}-r${mf_release}"
+          if [ "$GITHUB_REF_NAME" != "$esperado" ]; then
+            echo "::error::A tag '$GITHUB_REF_NAME' não corresponde ao código: esperado '$esperado' (VERSION e MF_RELEASE)"
+            exit 1
+          fi
+          echo "Tag $GITHUB_REF_NAME confere com o código."
 
       - name: Restore bridge files
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
@@ -186,6 +222,26 @@ jobs:
               Write-Host "Ingore the printer driver error."
           }
 
+      # Testes da atualização automática (assinatura, chave, URLs, release N, sha256), com as
+      # mesmas features do build. Falha o build se algum falhar ou se nenhum teste rodar.
+      - name: Testes da atualização automática
+        shell: bash
+        run: |
+          set -euo pipefail
+          FEATURES=$(python3 ./build.py --portable --flutter --skip-portable-pack --hwcodec ${{ env.BUILD_ARGS }} --print-features)
+          cargo test --locked --release --lib --features "$FEATURES" -- \
+            update_metadata:: \
+            updater:: \
+            common::tests::parses_mf_suporte_release_url \
+            common::tests::rejects_untrusted_release_urls_and_unstable_versions \
+            2>&1 | tee cargo-test-atualizacao.log
+          passaram=$(sed -nE 's/^test result: ok\. ([0-9]+) passed.*/\1/p' cargo-test-atualizacao.log | awk '{s+=$1} END {print s+0}')
+          if [ "$passaram" -lt 15 ]; then
+            echo "::error::Só $passaram testes de atualização rodaram (esperado ao menos 15)"
+            exit 1
+          fi
+          echo "$passaram testes de atualização passaram."
+
       - name: find Runner.res
         # Windows: find Runner.res (compiled from ./flutter/windows/runner/Runner.rc), copy to ./Runner.res
         # Runner.rc does not contain actual version, but Runner.res does
@@ -232,6 +288,10 @@ jobs:
           popd
           mv ./target/release/rustdesk-portable-packer.exe ./MFSuporte-x86_64.exe
 
+      - name: SHA-256 do executável
+        shell: bash
+        run: sha256sum MFSuporte-x86_64.exe
+
       - name: Upload artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -239,10 +299,41 @@ jobs:
           path: MFSuporte-x86_64.exe
           if-no-files-found: error
 
+  # Job mínimo com permissão de escrita: nada de checkout, build nem actions de terceiros além
+  # do download do artefato, da atestação e da release. O script de assinatura confere a
+  # atestação (`gh attestation verify`: workflow, tag e commit) antes de assinar.
+  publicar:
+    name: Atestar e publicar rascunho
+    needs: [build-windows-x64]
+    if: startsWith(github.ref, 'refs/tags/mf-v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write # criar a release (rascunho) e enviar o exe
+      id-token: write # atestação de origem (Sigstore)
+      attestations: write # gravar a atestação no repositório
+    steps:
+      - name: Baixar o executável do build
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: MFSuporte-x86_64
+          path: ./
+
+      - name: SHA-256 do executável
+        run: sha256sum MFSuporte-x86_64.exe
+
+      - name: Atestação de origem do executável
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: MFSuporte-x86_64.exe
+
       - name: Publish Release
         uses: softprops/action-gh-release@de2c0eb89ae2a093876385947365aca7b0e5f844 # v1
         if: startsWith(github.ref, 'refs/tags/mf-v')
         with:
+          # Rascunho: releases/latest só passa a apontar para esta versão quando, depois de
+          # assinada à mão, ela for publicada com `gh release edit <tag> --draft=false --latest`
+          # (ferramentas/LEIA-ME-atualizacao.md). Rascunho nunca é "latest".
+          draft: true
           prerelease: false
           tag_name: ${{ github.ref_name }}
           body: "MF Suporte para Windows 10/11 (64 bits). Baseado no RustDesk 1.5.5 (AGPL-3.0); código-fonte neste repositório."

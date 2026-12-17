@@ -3,6 +3,7 @@ mod download;
 
 use crate::common::do_check_software_update;
 use artifact::verified_update_artifact_from_release_page_url;
+pub(crate) use artifact::latest_verified_mf_release;
 pub(crate) use artifact::{current_update_arch, current_update_format, current_update_platform};
 pub use artifact::{
     current_update_artifact_query, get_update_download_file_from_url,
@@ -187,12 +188,10 @@ fn start_auto_update_check_(rx_msg: Receiver<UpdateMsg>) {
 }
 
 fn check_update(manually: bool) -> ResultType<()> {
-    // MF Suporte: nunca baixa atualização do RustDesk (substituiria o programa pelo oficial).
-    // Atualização é feita reinstalando o MF Suporte.
-    if crate::is_custom_client() {
-        let _ = manually;
-        return Ok(());
-    }
+    // MF Suporte: a verificação (do_check_software_update) consulta só as releases do GitHub do
+    // fork e só aceita metadados assinados pela chave da MFSolution com release maior que
+    // MF_RELEASE; o download usa a URL do executável que esses metadados assinam. Nunca baixa
+    // do RustDesk. OPTION_ALLOW_AUTO_UPDATE vem forçado em "Y" (common::apply_mf_suporte).
     // On macOS, auto-update is handled by check_update_as_root() in the service process.
     // The shared check_update() path is only used for manual update checks from the GUI.
     #[cfg(target_os = "macos")]
@@ -237,7 +236,13 @@ fn check_update(manually: bool) -> ResultType<()> {
         // before the download, but not empty after the download.
         if has_no_active_conns() {
             #[cfg(target_os = "windows")]
-            update_new_version(update_msi, version, &file_path, &artifact.sha256);
+            update_new_version(
+                update_msi,
+                version,
+                &file_path,
+                &artifact.sha256,
+                artifact.size,
+            );
             #[cfg(target_os = "macos")]
             {
                 let Some(file_path) = file_path.to_str() else {
@@ -283,7 +288,13 @@ fn verified_update_path(
 }
 
 #[cfg(target_os = "windows")]
-fn update_new_version(update_msi: bool, version: &str, file_path: &PathBuf, expected_sha256: &str) {
+fn update_new_version(
+    update_msi: bool,
+    version: &str,
+    file_path: &PathBuf,
+    expected_sha256: &str,
+    expected_size: u64,
+) {
     log::debug!(
         "New version is downloaded, update begin, update msi: {update_msi}, version: {version}, file: {:?}",
         file_path.to_str()
@@ -312,11 +323,10 @@ fn update_new_version(update_msi: bool, version: &str, file_path: &PathBuf, expe
                     }
                 }
             } else {
-                let Some((update_file, update_path)) =
-                    verified_update_path(p, expected_sha256, "exe", file_path)
-                else {
-                    return;
-                };
+                // MF Suporte: o exe não é mais copiado para %TEMP% (C:\Windows\Temp, onde usuário
+                // comum cria arquivos e poderia plantar DLL). A cópia, a conferência do sha256 e a
+                // execução acontecem numa pasta protegida (só SYSTEM/Administradores): ver
+                // platform::windows::verified_update::launch_verified_exe_update_as_system.
                 let custom_client_staging_dir = if crate::is_custom_client() {
                     let custom_client_staging_dir =
                         crate::platform::get_custom_client_staging_dir();
@@ -327,7 +337,6 @@ fn update_new_version(update_msi: bool, version: &str, file_path: &PathBuf, expe
                             "Failed to handle custom client staging dir before update: {}",
                             e
                         );
-                        update_file.cleanup();
                         remove_update_file(file_path);
                         return;
                     }
@@ -340,24 +349,18 @@ fn update_new_version(update_msi: bool, version: &str, file_path: &PathBuf, expe
                     ));
                     None
                 };
-                let update_launched = match crate::platform::launch_privileged_process(
+                let update_launched = match crate::platform::launch_verified_exe_update_as_system(
+                    p,
+                    expected_sha256,
+                    expected_size,
                     session_id,
-                    &format!("\"{}\" --update", update_path),
                 ) {
-                    Ok(h) => {
-                        if h.is_null() {
-                            log::error!("Failed to update to the new version: {}", version);
-                            false
-                        } else {
-                            log::debug!("New version \"{}\" is launched.", version);
-                            unsafe {
-                                winapi::um::handleapi::CloseHandle(h);
-                            }
-                            true
-                        }
+                    Ok(()) => {
+                        log::debug!("New version \"{}\" is launched.", version);
+                        true
                     }
                     Err(e) => {
-                        log::error!("Failed to run the new version: {}", e);
+                        log::error!("Failed to run the new version \"{}\": {}", version, e);
                         false
                     }
                 };
@@ -367,7 +370,6 @@ fn update_new_version(update_msi: bool, version: &str, file_path: &PathBuf, expe
                             &dir
                         ));
                     }
-                    update_file.cleanup();
                     remove_update_file(file_path);
                 }
             }

@@ -45,6 +45,18 @@ impl ProtectedInstallFile {
         Self::create(&path, &mut source, Some(expected_sha256))
     }
 
+    /// MF Suporte: igual a `copy_verified`, mas com a extensão escolhida (ex.: "exe"), para a
+    /// cópia protegida poder ser executada diretamente pelo serviço (atualização automática).
+    pub(super) fn copy_verified_with_extension(
+        source: &Path,
+        expected_sha256: &str,
+        extension: &str,
+    ) -> ResultType<Self> {
+        let mut source = File::open(source)?;
+        let path = directory::path()?.with_extension(extension);
+        Self::create(&path, &mut source, Some(expected_sha256))
+    }
+
     fn create(
         path: &Path,
         source: &mut impl Read,

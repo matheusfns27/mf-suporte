@@ -1105,11 +1105,20 @@ pub(crate) fn release_id_from_update_url(update_url: &str) -> ResultType<String>
         bail!("Update URL has no path: {}", update_url);
     };
     let segments = segments.collect::<Vec<_>>();
+    // MF Suporte: só aceita a página de release do repositório do fork (nunca rustdesk/rustdesk).
     let release_id = match segments.as_slice() {
-        ["rustdesk", "rustdesk", "releases", "tag", release_id] => *release_id,
-        ["rustdesk", "rustdesk", "releases", "tag", release_id, ""] => *release_id,
+        [owner, repo, "releases", "tag", release_id]
+            if *owner == MF_GITHUB_OWNER && *repo == MF_GITHUB_REPO =>
+        {
+            *release_id
+        }
+        [owner, repo, "releases", "tag", release_id, ""]
+            if *owner == MF_GITHUB_OWNER && *repo == MF_GITHUB_REPO =>
+        {
+            *release_id
+        }
         _ => bail!(
-            "Update URL is not a RustDesk release tag URL: {}",
+            "Update URL is not an MF Suporte release tag URL: {}",
             update_url
         ),
     };
@@ -1121,6 +1130,8 @@ pub(crate) fn release_id_from_update_url(update_url: &str) -> ResultType<String>
     {
         bail!("Update URL has no release id: {}", update_url);
     }
+    // A tag precisa estar no formato mf-vX.Y.Z-rN.
+    mf_release_from_release_id(release_id)?;
     Ok(release_id.to_owned())
 }
 
@@ -1136,9 +1147,23 @@ pub(crate) fn url_has_explicit_port(raw_url: &str) -> bool {
     host_port.rsplit_once(':').is_some()
 }
 
+/// MF Suporte: "mf-v1.5.5-r4" -> "1.5.5-r4" (versão exibida e gravada nos metadados assinados).
+/// No Windows só os testes usam (o caminho offline é do macOS).
+#[allow(dead_code)]
 pub(crate) fn display_version_from_release_id(release_id: &str) -> ResultType<String> {
-    let display_version = release_id.strip_prefix('v').unwrap_or(release_id);
-    let segments = display_version.split('.').collect::<Vec<_>>();
+    Ok(mf_release_from_release_id(release_id)?.0)
+}
+
+/// MF Suporte: valida a tag `mf-vX.Y.Z-rN` e devolve ("X.Y.Z-rN", N).
+/// X, Y e Z são números de até 16 bits; N é inteiro positivo, sem zeros à esquerda.
+pub(crate) fn mf_release_from_release_id(release_id: &str) -> ResultType<(String, u32)> {
+    let Some(rest) = release_id.strip_prefix(MF_TAG_PREFIX) else {
+        bail!("Release id is not an MF Suporte tag: {}", release_id);
+    };
+    let Some((base_version, release)) = rest.rsplit_once("-r") else {
+        bail!("Release id has no MF Suporte release number: {}", release_id);
+    };
+    let segments = base_version.split('.').collect::<Vec<_>>();
     if segments.len() != 3
         || segments.iter().any(|segment| {
             segment.is_empty()
@@ -1148,10 +1173,34 @@ pub(crate) fn display_version_from_release_id(release_id: &str) -> ResultType<St
     {
         bail!("Release id is not a stable display version: {}", release_id);
     }
-    if get_version_number(display_version) <= 0 {
+    if get_version_number(base_version) <= 0 {
         bail!("Release id has invalid display version: {}", release_id);
     }
-    Ok(display_version.to_owned())
+    if release.is_empty() || !release.chars().all(|c| c.is_ascii_digit()) {
+        bail!("Release id has invalid MF Suporte release number: {}", release_id);
+    }
+    let release_number = match release.parse::<u32>() {
+        Ok(n) if n > 0 && n.to_string() == release => n,
+        _ => bail!("Release id has invalid MF Suporte release number: {}", release_id),
+    };
+    Ok((format!("{base_version}-r{release_number}"), release_number))
+}
+
+/// Prefixo obrigatório da URL dos arquivos de uma release do MF Suporte.
+pub(crate) fn mf_release_download_prefix(release_id: &str) -> String {
+    format!("https://github.com/{MF_GITHUB_OWNER}/{MF_GITHUB_REPO}/releases/download/{release_id}/")
+}
+
+/// Página da release (é o que fica em SOFTWARE_UPDATE_URL quando há versão nova).
+pub(crate) fn mf_release_page_url(release_id: &str) -> String {
+    format!("https://github.com/{MF_GITHUB_OWNER}/{MF_GITHUB_REPO}/releases/tag/{release_id}")
+}
+
+/// Metadados assinados da release mais recente (o GitHub redireciona para a tag atual).
+pub(crate) fn mf_latest_update_metadata_url() -> String {
+    format!(
+        "https://github.com/{MF_GITHUB_OWNER}/{MF_GITHUB_REPO}/releases/latest/download/{MF_UPDATE_METADATA_FILE}"
+    )
 }
 
 fn clear_software_update_url() {
@@ -1159,76 +1208,49 @@ fn clear_software_update_url() {
     *update_url = String::new();
 }
 
-fn process_software_update_check_response(bytes: Bytes) -> ResultType<()> {
-    let resp: hbb_common::VersionCheckResponse = serde_json::from_slice(&bytes)?;
-    let response_url = resp.url;
-    let release_id = release_id_from_update_url(&response_url)?;
-    let latest_release_version = display_version_from_release_id(&release_id)?;
-
-    if get_version_number(&latest_release_version) > get_version_number(crate::VERSION) {
-        #[cfg(feature = "flutter")]
-        {
-            let mut m = HashMap::new();
-            m.insert("name", "check_software_update_finish");
-            m.insert("url", &response_url);
-            if let Ok(data) = serde_json::to_string(&m) {
-                let _ = crate::flutter::push_global_event(crate::flutter::APP_TYPE_MAIN, data);
+// MF Suporte: no lugar da consulta a api.rustdesk.com, baixa do GitHub do fork os metadados
+// assinados da release mais recente (mfsuporte-update.json + .sig), confere a assinatura com a
+// chave embutida e só anuncia a versão se o número N assinado for maior que MF_RELEASE.
+// Bloqueante: não chamar de dentro de um runtime tokio.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub fn do_check_software_update() -> hbb_common::ResultType<()> {
+    let result = crate::updater::latest_verified_mf_release();
+    match result {
+        Ok(Some(release)) => {
+            let response_url = mf_release_page_url(&release.release_id);
+            log::info!(
+                "MF Suporte: nova versão disponível {} (r{}), instalada r{}",
+                release.release_id,
+                release.release,
+                MF_RELEASE
+            );
+            #[cfg(feature = "flutter")]
+            {
+                let mut m = HashMap::new();
+                m.insert("name", "check_software_update_finish");
+                m.insert("url", &response_url);
+                if let Ok(data) = serde_json::to_string(&m) {
+                    let _ = crate::flutter::push_global_event(crate::flutter::APP_TYPE_MAIN, data);
+                }
             }
+            *SOFTWARE_UPDATE_URL.lock().unwrap() = response_url;
+            Ok(())
         }
-        *SOFTWARE_UPDATE_URL.lock().unwrap() = response_url;
-    } else {
-        clear_software_update_url();
+        Ok(None) => {
+            clear_software_update_url();
+            Ok(())
+        }
+        Err(e) => {
+            clear_software_update_url();
+            Err(e)
+        }
     }
-    Ok(())
 }
 
-// No need to check `danger_accept_invalid_cert` for now.
-// Because the url is always `https://api.rustdesk.com/version/latest`.
-#[tokio::main(flavor = "current_thread")]
-pub async fn do_check_software_update() -> hbb_common::ResultType<()> {
-    let (request, url) =
-        hbb_common::version_check_request(hbb_common::VER_TYPE_RUSTDESK_CLIENT.to_string());
-    let proxy_conf = Config::get_socks();
-    let tls_url = get_url_for_tls(&url, &proxy_conf);
-    let tls_type = get_cached_tls_type(tls_url);
-    let is_tls_not_cached = tls_type.is_none();
-    let tls_type = tls_type.unwrap_or(TlsType::Rustls);
-    let client = create_http_client_async(tls_type, false);
-    let latest_release_response: ResultType<_> = match client.post(&url).json(&request).send().await
-    {
-        Ok(resp) => Ok((tls_type, resp)),
-        Err(err) => {
-            if is_tls_not_cached && err.is_request() {
-                let tls_type = TlsType::NativeTls;
-                let client = create_http_client_async(tls_type, false);
-                match client.post(&url).json(&request).send().await {
-                    Ok(resp) => Ok((tls_type, resp)),
-                    Err(err) => Err(err.into()),
-                }
-            } else {
-                Err(err.into())
-            }
-        }
-    };
-    let response_bytes = match latest_release_response {
-        Ok((used_tls_type, response)) => {
-            upsert_tls_cache(tls_url, used_tls_type, false);
-            let status = response.status();
-            if !status.is_success() {
-                Err(anyhow!(
-                    "Software update check failed with HTTP status: {status}"
-                ))
-            } else {
-                response.bytes().await.map_err(|err| err.into())
-            }
-        }
-        Err(err) => Err(err),
-    };
-    let result = response_bytes.and_then(process_software_update_check_response);
-    if result.is_err() {
-        clear_software_update_url();
-    }
-    result
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub fn do_check_software_update() -> hbb_common::ResultType<()> {
+    clear_software_update_url();
+    Ok(())
 }
 
 #[inline]
@@ -2519,12 +2541,31 @@ pub fn rustdesk_interval(i: Interval) -> ThrottledInterval {
 // Marca, servidor e chave embutidos no código, no lugar do custom.txt assinado (exclusivo do
 // RustDesk Server Pro). Com o nome diferente de "RustDesk", is_custom_client() fica verdadeiro:
 // isso desliga a busca de atualização no rustdesk.com e troca "RustDesk" pelo nome nos textos.
+// A atualização automática vem só das releases do GitHub do fork (ver MF_RELEASE abaixo).
 // O nome só pode ter letras, números e hífen: vira o nome do .exe instalado, do serviço do
 // Windows, da pasta de configuração e do link "mfsuporte://".
 pub const MF_APP_NAME: &str = "MFSuporte";
 pub const MF_SERVER: &str = "rd.mfsolution.tech";
 // Chave PÚBLICA do servidor (a privada fica só na VPS). Trocar aqui se o servidor for recriado.
 pub const MF_PUB_KEY: &str = "oiKjFaNUc70z7hZSIr2EInKbrZaw2V4l884iKjMY3V8=";
+
+// Atualização automática do MF Suporte (ver ferramentas/LEIA-ME-atualizacao.md).
+// Número da release deste executável: a tag publicada é mf-v<VERSION>-r<MF_RELEASE>
+// (o workflow confere). Subir 1 a cada versão nova; nunca reiniciar nem reaproveitar,
+// mesmo se a versão do RustDesk mudar: só instala metadados assinados com N maior que este.
+pub const MF_RELEASE: u32 = 4;
+pub const MF_GITHUB_OWNER: &str = "matheusfns27";
+pub const MF_GITHUB_REPO: &str = "mf-suporte";
+pub const MF_TAG_PREFIX: &str = "mf-v";
+// Par de arquivos publicado em cada release (gerado e assinado à mão por
+// ferramentas/assinar-atualizacao.py) e o executável que eles descrevem.
+pub const MF_UPDATE_METADATA_FILE: &str = "mfsuporte-update.json";
+pub const MF_UPDATE_ARTIFACT_FILE: &str = "MFSuporte-x86_64.exe";
+
+/// Versão exibida do MF Suporte, ex.: "1.5.5-r4".
+pub fn mf_display_version() -> String {
+    format!("{}-r{}", crate::VERSION, MF_RELEASE)
+}
 
 fn apply_mf_suporte() {
     *config::APP_NAME.write().unwrap() = MF_APP_NAME.to_owned();
@@ -2534,7 +2575,9 @@ fn apply_mf_suporte() {
     forcar.insert(keys::OPTION_CUSTOM_RENDEZVOUS_SERVER.to_owned(), MF_SERVER.to_owned());
     forcar.insert(keys::OPTION_RELAY_SERVER.to_owned(), MF_SERVER.to_owned());
     forcar.insert(keys::OPTION_KEY.to_owned(), MF_PUB_KEY.to_owned());
-    forcar.insert(keys::OPTION_ALLOW_AUTO_UPDATE.to_owned(), "N".to_owned());
+    // Atualização automática e silenciosa ligada em todas as instalações (só do GitHub do
+    // fork, com metadados assinados pela chave da MFSolution: ver updater.rs).
+    forcar.insert(keys::OPTION_ALLOW_AUTO_UPDATE.to_owned(), "Y".to_owned());
 }
 
 pub fn load_custom_client() {
@@ -3157,38 +3200,74 @@ mod tests {
     }
 
     #[test]
-    fn parses_stable_rustdesk_release_url() {
-        let update_url = "https://github.com/rustdesk/rustdesk/releases/tag/v1.4.6";
+    fn parses_mf_suporte_release_url() {
+        let update_url = "https://github.com/matheusfns27/mf-suporte/releases/tag/mf-v1.5.5-r4";
 
-        assert_eq!(release_id_from_update_url(update_url).unwrap(), "v1.4.6");
-        assert_eq!(display_version_from_release_id("v1.4.6").unwrap(), "1.4.6");
+        assert_eq!(release_id_from_update_url(update_url).unwrap(), "mf-v1.5.5-r4");
+        assert_eq!(
+            display_version_from_release_id("mf-v1.5.5-r4").unwrap(),
+            "1.5.5-r4"
+        );
+        assert_eq!(
+            mf_release_from_release_id("mf-v1.5.6-r12").unwrap(),
+            ("1.5.6-r12".to_owned(), 12)
+        );
         assert_eq!(
             release_id_from_update_url(&format!("{update_url}/")).unwrap(),
-            "v1.4.6"
+            "mf-v1.5.5-r4"
         );
+        assert_eq!(mf_release_page_url("mf-v1.5.5-r4"), update_url);
+        assert_eq!(
+            mf_release_download_prefix("mf-v1.5.5-r4"),
+            "https://github.com/matheusfns27/mf-suporte/releases/download/mf-v1.5.5-r4/"
+        );
+        assert_eq!(
+            mf_latest_update_metadata_url(),
+            "https://github.com/matheusfns27/mf-suporte/releases/latest/download/mfsuporte-update.json"
+        );
+        assert_eq!(mf_display_version(), format!("{}-r{}", crate::VERSION, MF_RELEASE));
     }
 
     #[test]
     fn rejects_untrusted_release_urls_and_unstable_versions() {
         for update_url in [
-            "http://github.com/rustdesk/rustdesk/releases/tag/v1.4.6",
-            "https://github.com:8443/rustdesk/rustdesk/releases/tag/v1.4.6",
-            "https://github.com:443/rustdesk/rustdesk/releases/tag/v1.4.6",
-            "https://user@github.com/rustdesk/rustdesk/releases/tag/v1.4.6",
-            "https://example.com/rustdesk/rustdesk/releases/tag/v1.4.6",
-            "https://github.com/other/rustdesk/releases/tag/v1.4.6",
-            "https://github.com/rustdesk/other/releases/tag/v1.4.6",
-            "https://github.com/rustdesk/rustdesk/releases/download/v1.4.6/rustdesk.exe",
-            "https://github.com/rustdesk/rustdesk/releases/tag/v1.4.6?x=1",
-            "https://github.com/rustdesk/rustdesk/releases/tag/v1.4.6#asset",
-            "https://github.com/rustdesk/rustdesk/releases/tag/v1.4.6/extra",
-            "https://github.com/rustdesk/rustdesk/releases/tag/v1%2F4%2F6",
-            "https://github.com/rustdesk/rustdesk/releases/tag/%2e%2e",
+            // Repositório do RustDesk: nunca aceito.
+            "https://github.com/rustdesk/rustdesk/releases/tag/v1.4.6",
+            "https://github.com/rustdesk/rustdesk/releases/tag/mf-v1.5.5-r4",
+            "http://github.com/matheusfns27/mf-suporte/releases/tag/mf-v1.5.5-r4",
+            "https://github.com:8443/matheusfns27/mf-suporte/releases/tag/mf-v1.5.5-r4",
+            "https://github.com:443/matheusfns27/mf-suporte/releases/tag/mf-v1.5.5-r4",
+            "https://user@github.com/matheusfns27/mf-suporte/releases/tag/mf-v1.5.5-r4",
+            "https://example.com/matheusfns27/mf-suporte/releases/tag/mf-v1.5.5-r4",
+            "https://github.com/other/mf-suporte/releases/tag/mf-v1.5.5-r4",
+            "https://github.com/matheusfns27/other/releases/tag/mf-v1.5.5-r4",
+            "https://github.com/matheusfns27/mf-suporte/releases/download/mf-v1.5.5-r4/MFSuporte-x86_64.exe",
+            "https://github.com/matheusfns27/mf-suporte/releases/tag/mf-v1.5.5-r4?x=1",
+            "https://github.com/matheusfns27/mf-suporte/releases/tag/mf-v1.5.5-r4#asset",
+            "https://github.com/matheusfns27/mf-suporte/releases/tag/mf-v1.5.5-r4/extra",
+            "https://github.com/matheusfns27/mf-suporte/releases/tag/mf-v1%2F5%2F5-r4",
+            "https://github.com/matheusfns27/mf-suporte/releases/tag/%2e%2e",
+            "https://github.com/matheusfns27/mf-suporte/releases/tag/v1.5.5",
         ] {
-            assert!(release_id_from_update_url(update_url).is_err());
+            assert!(release_id_from_update_url(update_url).is_err(), "{update_url}");
         }
-        for release_id in ["v1.4.6-rc1", "nightly", "v9223372036854775807.1.1"] {
-            assert!(display_version_from_release_id(release_id).is_err());
+        for release_id in [
+            "v1.4.6",
+            "1.5.5-r4",
+            "mf-v1.5.5",
+            "mf-v1.5.5-r",
+            "mf-v1.5.5-r0",
+            "mf-v1.5.5-r04",
+            "mf-v1.5.5-r+4",
+            "mf-v1.5.5-r4a",
+            "mf-v1.5.5-r99999999999",
+            "mf-v1.5-r4",
+            "mf-v1.5.5.1-r4",
+            "mf-v1.5.5-rc1",
+            "mf-v9223372036854775807.1.1-r4",
+            "nightly",
+        ] {
+            assert!(display_version_from_release_id(release_id).is_err(), "{release_id}");
         }
     }
 

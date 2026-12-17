@@ -1161,8 +1161,10 @@ pub fn main_get_license() -> String {
     get_license()
 }
 
+// MF Suporte: a tela "Sobre" mostra a versão própria (ex.: 1.5.5-r4); o `--version` e o
+// protocolo continuam usando a versão do RustDesk (crate::VERSION).
 pub fn main_get_version() -> String {
-    get_version()
+    crate::common::mf_display_version()
 }
 
 pub fn main_get_fav() -> Vec<String> {
