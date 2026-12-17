@@ -107,11 +107,20 @@ def prefixo_download(tag):
 
 
 def ler_semente(caminho):
-    linhas = [
-        linha.strip()
-        for linha in Path(caminho).read_text(encoding="utf-8-sig").splitlines()
-        if linha.strip() and not linha.strip().startswith("#")
-    ]
+    # Lê em bytes: comentários podem estar em qualquer codificação (ex.: cp1252);
+    # só a linha da semente precisa ser ASCII.
+    bruto = Path(caminho).read_bytes()
+    if bruto.startswith(b"\xef\xbb\xbf"):
+        bruto = bruto[3:]
+    linhas = []
+    for linha in bruto.splitlines():
+        linha = linha.strip()
+        if not linha or linha.startswith(b"#"):
+            continue
+        try:
+            linhas.append(linha.decode("ascii"))
+        except UnicodeDecodeError:
+            raise ErroAssinatura("linha da semente com caracteres fora de ASCII") from None
     if len(linhas) != 1:
         raise ErroAssinatura(
             "arquivo da chave deve ter exatamente uma linha (além dos comentários com #)"
