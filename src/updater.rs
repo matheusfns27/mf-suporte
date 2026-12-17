@@ -1,5 +1,13 @@
 mod artifact;
 mod download;
+#[cfg(target_os = "windows")]
+mod manual;
+
+#[cfg(target_os = "windows")]
+pub use manual::{
+    gui_check_available_json, gui_update_ipc_json, mf_update_state, request_manual_update,
+    MfUpdateState,
+};
 
 use crate::common::do_check_software_update;
 use artifact::verified_update_artifact_from_release_page_url;
@@ -82,6 +90,103 @@ lazy_static::lazy_static! {
 
 static CONTROLLING_SESSION_COUNT: AtomicUsize = AtomicUsize::new(0);
 
+/// MF Suporte: uma checagem/instalação por vez (a automática e a pedida pela tela baixam para o
+/// mesmo arquivo).
+static UPDATE_RUN_LOCK: Mutex<()> = Mutex::new(());
+
+/// Resultado de uma execução de `check_update`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UpdateOutcome {
+    /// Atualização automática desligada.
+    Disabled,
+    /// Nenhuma versão assinada mais nova.
+    NoUpdate,
+    /// Havia conexão ativa: a automática fica para depois.
+    SkippedActiveConns,
+    /// Instalador lançado (este processo deve ser encerrado por ele).
+    Launched,
+}
+
+/// MF Suporte: tempo que o instalador lançado tem para encerrar este processo. Dentro dele, um
+/// novo lançamento (ex.: a automática que esperava no UPDATE_RUN_LOCK enquanto a manual
+/// lançava) não acontece: dois `--update` quase juntos brigariam pelos mesmos arquivos.
+pub(crate) const INSTALLER_GRACE: Duration = Duration::from_secs(5 * 60);
+
+/// Instante do último lançamento do instalador por este processo.
+static LAST_LAUNCH: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// Lançamentos feitos por este processo. O instalador que dá certo encerra o processo (o
+/// contador zera ao reiniciar); se ele continua subindo, o instalador está falhando.
+static LAUNCH_COUNT: AtomicUsize = AtomicUsize::new(0);
+
+/// A partir deste número de lançamentos sem o processo reiniciar, a automática volta a 24 h.
+pub(crate) const MAX_QUICK_RELAUNCHES: usize = 2;
+
+/// Quanto falta da janela INSTALLER_GRACE desde o último lançamento (zero se não houve).
+pub(crate) fn installer_grace_remaining() -> Duration {
+    let last = *LAST_LAUNCH.lock().unwrap_or_else(|e| e.into_inner());
+    last.map(|t| INSTALLER_GRACE.saturating_sub(Instant::now().saturating_duration_since(t)))
+        .unwrap_or_default()
+}
+
+/// `true` se houve lançamento há menos de INSTALLER_GRACE.
+pub(crate) fn launched_recently(last_launch: Option<Instant>, now: Instant) -> bool {
+    last_launch.is_some_and(|t| now.saturating_duration_since(t) < INSTALLER_GRACE)
+}
+
+#[cfg_attr(
+    not(any(target_os = "windows", target_os = "macos")),
+    allow(dead_code)
+)]
+/// Registra um lançamento do instalador. Do MAX_QUICK_RELAUNCHES em diante, apaga o arquivo
+/// baixado (a próxima tentativa baixa e confere de novo).
+fn record_launch(file_path: &Path) {
+    *LAST_LAUNCH.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+    let launches = LAUNCH_COUNT.fetch_add(1, Ordering::SeqCst) + 1;
+    if launches >= MAX_QUICK_RELAUNCHES {
+        log::warn!(
+            "MF Suporte: instalador lançado {} vezes sem o serviço reiniciar; apagando o arquivo baixado e voltando a checar 1 vez por dia",
+            launches
+        );
+        remove_update_file(file_path);
+    }
+}
+
+/// Intervalo até a próxima checagem automática. Falha (rede ainda fora logo depois do boot,
+/// GitHub fora do ar) e conexão ativa tentam de novo em RETRY_INTERVAL, não em 24 h.
+/// `launches`: lançamentos do instalador feitos por este processo (ver LAUNCH_COUNT).
+pub(crate) fn next_auto_check_interval(
+    result: &ResultType<UpdateOutcome>,
+    launches: usize,
+) -> Duration {
+    match result {
+        Ok(UpdateOutcome::NoUpdate) | Ok(UpdateOutcome::Disabled) => DUR_ONE_DAY,
+        // Lançado e ainda vivo = o instalador falhou. Tenta de novo mais cedo, mas não para
+        // sempre: depois de MAX_QUICK_RELAUNCHES lançamentos, volta a 1 vez por dia.
+        Ok(UpdateOutcome::Launched) if launches >= MAX_QUICK_RELAUNCHES => DUR_ONE_DAY,
+        Ok(UpdateOutcome::Launched) | Ok(UpdateOutcome::SkippedActiveConns) | Err(_) => {
+            RETRY_INTERVAL
+        }
+    }
+}
+
+fn run_auto_check(manually: bool) -> Duration {
+    let result = check_update(manually);
+    match &result {
+        Ok(outcome) => log::info!(
+            "MF Suporte: checagem de atualização terminou: {:?}",
+            outcome
+        ),
+        Err(e) => log::error!("MF Suporte: erro ao verificar/instalar atualização: {}", e),
+    }
+    let interval = next_auto_check_interval(&result, LAUNCH_COUNT.load(Ordering::SeqCst));
+    log::info!(
+        "MF Suporte: próxima checagem automática em {} min",
+        interval.as_secs() / 60
+    );
+    interval
+}
+
 /// Initial wait after startup before the first update check (30 seconds).
 pub const INITIAL_CHECK_DELAY: Duration = Duration::from_secs(30);
 
@@ -154,13 +259,16 @@ fn start_auto_update_check() -> Sender<UpdateMsg> {
 }
 
 fn start_auto_update_check_(rx_msg: Receiver<UpdateMsg>) {
+    log::info!(
+        "MF Suporte: atualização automática agendada (instalada {}, primeira checagem em {} s)",
+        crate::common::mf_display_version(),
+        INITIAL_CHECK_DELAY.as_secs()
+    );
     std::thread::sleep(INITIAL_CHECK_DELAY);
-    if let Err(e) = check_update(false) {
-        log::error!("Error checking for updates: {}", e);
-    }
-
+    // MF Suporte: antes, uma falha nesta primeira checagem (ex.: rede ainda fora logo depois do
+    // boot) deixava a próxima para 24 h depois. Agora segue next_auto_check_interval.
+    let mut check_interval = run_auto_check(false);
     let mut last_check_time = Instant::now();
-    let mut check_interval = DUR_ONE_DAY;
     loop {
         let recv_res = rx_msg.recv_timeout(check_interval);
         match &recv_res {
@@ -171,23 +279,43 @@ fn start_auto_update_check_(rx_msg: Receiver<UpdateMsg>) {
                 }
                 // Don't check update if there are alive connections.
                 if !has_no_active_conns() {
+                    log::info!(
+                        "MF Suporte: checagem automática adiada: há conexão ativa (nova tentativa em {} min)",
+                        RETRY_INTERVAL.as_secs() / 60
+                    );
                     check_interval = RETRY_INTERVAL;
                     continue;
                 }
-                if let Err(e) = check_update(matches!(recv_res, Ok(UpdateMsg::CheckUpdate))) {
-                    log::error!("Error checking for updates: {}", e);
-                    check_interval = RETRY_INTERVAL;
-                } else {
-                    last_check_time = Instant::now();
-                    check_interval = DUR_ONE_DAY;
-                }
+                check_interval = run_auto_check(matches!(recv_res, Ok(UpdateMsg::CheckUpdate)));
+                last_check_time = Instant::now();
             }
             Ok(UpdateMsg::Exit) => break,
         }
     }
 }
 
-fn check_update(manually: bool) -> ResultType<()> {
+/// `manually = true`: pedido do usuário (MF Suporte: pela tela, via IPC ao serviço). Ignora a
+/// trava de conexões ativas e o MIN_INTERVAL; a verificação de assinatura, hash e tamanho é a
+/// mesma da automática.
+fn check_update(manually: bool) -> ResultType<UpdateOutcome> {
+    let _run_guard = UPDATE_RUN_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    log::info!(
+        "MF Suporte: início da checagem de atualização ({}), instalada {}",
+        if manually { "manual" } else { "automática" },
+        crate::common::mf_display_version()
+    );
+    // MF Suporte: com o lock já pego, nunca lança um segundo instalador enquanto o primeiro
+    // ainda deveria estar encerrando este processo.
+    let last_launch = *LAST_LAUNCH.lock().unwrap_or_else(|e| e.into_inner());
+    if launched_recently(last_launch, Instant::now()) {
+        log::info!(
+            "MF Suporte: instalador já lançado há menos de {} min; nada a fazer",
+            INSTALLER_GRACE.as_secs() / 60
+        );
+        return Ok(UpdateOutcome::Launched);
+    }
     // MF Suporte: a verificação (do_check_software_update) consulta só as releases do GitHub do
     // fork e só aceita metadados assinados pela chave da MFSolution com release maior que
     // MF_RELEASE; o download usa a URL do executável que esses metadados assinam. Nunca baixa
@@ -196,67 +324,113 @@ fn check_update(manually: bool) -> ResultType<()> {
     // The shared check_update() path is only used for manual update checks from the GUI.
     #[cfg(target_os = "macos")]
     if !manually {
-        return Ok(());
+        return Ok(UpdateOutcome::Disabled);
     }
+    // MF Suporte: cliente personalizado nunca usa MSI; testa isso antes para uma falha ao ler o
+    // registro do MSI não impedir a checagem.
     #[cfg(target_os = "windows")]
-    let update_msi = crate::platform::is_msi_installed()? && !crate::is_custom_client();
+    let update_msi = !crate::is_custom_client() && crate::platform::is_msi_installed()?;
     #[cfg(not(target_os = "windows"))]
     let update_msi = false;
     if !(manually || config::Config::get_bool_option(keys::OPTION_ALLOW_AUTO_UPDATE)) {
-        return Ok(());
+        log::info!("MF Suporte: atualização automática desligada; checagem ignorada");
+        return Ok(UpdateOutcome::Disabled);
+    }
+    if !manually && !has_no_active_conns() {
+        log::info!("MF Suporte: checagem automática adiada: há conexão ativa");
+        return Ok(UpdateOutcome::SkippedActiveConns);
     }
     do_check_software_update()?;
 
     let update_url = crate::common::SOFTWARE_UPDATE_URL.lock().unwrap().clone();
     if update_url.is_empty() {
-        log::debug!("No update available.");
-    } else {
-        let update_format = current_update_format(update_msi);
-        if update_format == "unknown" {
-            log::debug!("Automatic update is not supported on this platform.");
-            return Ok(());
-        }
-        let query = crate::update_metadata::UpdateArtifactQuery {
-            platform: current_update_platform(),
-            arch: current_update_arch(),
-            format: update_format,
-        };
-        let artifact = verified_update_artifact_from_release_page_url(&update_url, &query)?;
-        let download_url = artifact.url.as_str();
-        #[cfg(target_os = "windows")]
-        let version = artifact.version.as_str();
-        #[cfg(target_os = "windows")]
-        log::debug!("New version available: {}", &version);
-        let Some(file_path) = get_update_download_file_from_url(download_url) else {
-            bail!("Failed to get the file path from the URL: {}", download_url);
-        };
-        ensure_verified_update_artifact(download_url, &file_path, artifact.size, &artifact.sha256)?;
-        // We have checked if the `conns` is empty before, but we need to check again.
-        // No need to care about the downloaded file here, because it's rare case that the `conns` are empty
-        // before the download, but not empty after the download.
-        if has_no_active_conns() {
-            #[cfg(target_os = "windows")]
-            update_new_version(
-                update_msi,
-                version,
-                &file_path,
-                &artifact.sha256,
-                artifact.size,
-            );
-            #[cfg(target_os = "macos")]
-            {
-                let Some(file_path) = file_path.to_str() else {
-                    bail!("Invalid UTF-8 path: {}", file_path.display());
-                };
-                crate::platform::macos::update_to_verified_dmg(
-                    file_path,
-                    &artifact.sha256,
-                    Some(artifact.size),
-                )?;
-            }
-        }
+        log::info!(
+            "MF Suporte: sem atualização (nenhuma release assinada maior que r{})",
+            crate::common::MF_RELEASE
+        );
+        return Ok(UpdateOutcome::NoUpdate);
     }
-    Ok(())
+    let update_format = current_update_format(update_msi);
+    if update_format == "unknown" {
+        log::info!("Automatic update is not supported on this platform.");
+        return Ok(UpdateOutcome::NoUpdate);
+    }
+    let query = crate::update_metadata::UpdateArtifactQuery {
+        platform: current_update_platform(),
+        arch: current_update_arch(),
+        format: update_format,
+    };
+    let artifact = verified_update_artifact_from_release_page_url(&update_url, &query)?;
+    let download_url = artifact.url.as_str();
+    #[cfg(target_os = "windows")]
+    let version = artifact.version.as_str();
+    log::info!(
+        "MF Suporte: versão nova assinada {} ({} bytes), metadados conferidos em {}",
+        artifact.version,
+        artifact.size,
+        update_url
+    );
+    let Some(file_path) = get_update_download_file_from_url(download_url) else {
+        bail!("Failed to get the file path from the URL: {}", download_url);
+    };
+    #[cfg(target_os = "windows")]
+    if manually {
+        // Zera o contador antes: a tela não pode ver bytes de um download anterior.
+        download::reset_downloaded_bytes();
+        manual::set_state(manual::MfUpdateState::Downloading {
+            downloaded: 0,
+            total: artifact.size,
+        });
+    }
+    log::info!(
+        "MF Suporte: início do download de {} ({} bytes) para {}",
+        download_url,
+        artifact.size,
+        file_path.display()
+    );
+    ensure_verified_update_artifact(download_url, &file_path, artifact.size, &artifact.sha256)?;
+    log::info!(
+        "MF Suporte: download concluído: {} bytes, sha256 conferido ({})",
+        artifact.size,
+        artifact.sha256
+    );
+    // We have checked if the `conns` is empty before, but we need to check again.
+    // No need to care about the downloaded file here, because it's rare case that the `conns` are empty
+    // before the download, but not empty after the download.
+    // MF Suporte: o pedido manual (o usuário clicou) não espera as conexões terminarem.
+    if !manually && !has_no_active_conns() {
+        log::info!("MF Suporte: conexão ativa começou durante o download; instalação adiada");
+        return Ok(UpdateOutcome::SkippedActiveConns);
+    }
+    #[cfg(target_os = "windows")]
+    {
+        // "Instalando" antes da cópia/conferência na pasta protegida: dali em diante o
+        // instalador pode derrubar o serviço a qualquer momento.
+        if manually {
+            manual::set_state(manual::MfUpdateState::Installing);
+        }
+        update_new_version(
+            update_msi,
+            version,
+            &file_path,
+            &artifact.sha256,
+            artifact.size,
+        )?;
+        record_launch(&file_path);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let Some(file_path) = file_path.to_str() else {
+            bail!("Invalid UTF-8 path: {}", file_path.display());
+        };
+        crate::platform::macos::update_to_verified_dmg(
+            file_path,
+            &artifact.sha256,
+            Some(artifact.size),
+        )?;
+        record_launch(Path::new(file_path));
+    }
+    Ok(UpdateOutcome::Launched)
 }
 
 #[cfg(target_os = "windows")]
@@ -265,26 +439,24 @@ fn verified_update_path(
     expected_sha256: &str,
     kind: &str,
     file_path: &Path,
-) -> Option<(crate::platform::VerifiedUpdateFile, String)> {
+) -> ResultType<(crate::platform::VerifiedUpdateFile, String)> {
     let update_file = match crate::platform::copy_and_verify_update_file_sha256(p, expected_sha256)
     {
         Ok(update_file) => update_file,
         Err(e) => {
-            log::error!("Refusing to update from invalid {}: {}", kind, e);
             remove_update_file(file_path);
-            return None;
+            bail!("Refusing to update from invalid {}: {}", kind, e);
         }
     };
     let update_path = match update_file.path_str() {
         Ok(path) => path.to_owned(),
         Err(e) => {
-            log::error!("Failed to get verified {} path: {}", kind, e);
             update_file.cleanup();
             remove_update_file(file_path);
-            return None;
+            bail!("Failed to get verified {} path: {}", kind, e);
         }
     };
-    Some((update_file, update_path))
+    Ok((update_file, update_path))
 }
 
 #[cfg(target_os = "windows")]
@@ -294,98 +466,95 @@ fn update_new_version(
     file_path: &PathBuf,
     expected_sha256: &str,
     expected_size: u64,
-) {
-    log::debug!(
+) -> ResultType<()> {
+    log::info!(
         "New version is downloaded, update begin, update msi: {update_msi}, version: {version}, file: {:?}",
         file_path.to_str()
     );
-    if let Some(p) = file_path.to_str() {
-        if let Some(session_id) = crate::platform::get_current_process_session_id() {
-            if update_msi {
-                let Some((update_file, update_path)) =
-                    verified_update_path(p, expected_sha256, "msi", file_path)
-                else {
-                    return;
-                };
-                let result = crate::platform::update_me_msi(&update_path, expected_sha256, true);
-                update_file.cleanup();
-                match result {
-                    Ok(_) => {
-                        log::debug!("New version \"{}\" updated.", version);
-                    }
-                    Err(e) => {
-                        log::error!(
-                            "Failed to install the new msi version  \"{}\": {}",
-                            version,
-                            e
-                        );
-                        remove_update_file(file_path);
-                    }
-                }
-            } else {
-                // MF Suporte: o exe não é mais copiado para %TEMP% (C:\Windows\Temp, onde usuário
-                // comum cria arquivos e poderia plantar DLL). A cópia, a conferência do sha256 e a
-                // execução acontecem numa pasta protegida (só SYSTEM/Administradores): ver
-                // platform::windows::verified_update::launch_verified_exe_update_as_system.
-                let custom_client_staging_dir = if crate::is_custom_client() {
-                    let custom_client_staging_dir =
-                        crate::platform::get_custom_client_staging_dir();
-                    if let Err(e) = crate::platform::handle_custom_client_staging_dir_before_update(
-                        &custom_client_staging_dir,
-                    ) {
-                        log::error!(
-                            "Failed to handle custom client staging dir before update: {}",
-                            e
-                        );
-                        remove_update_file(file_path);
-                        return;
-                    }
-                    Some(custom_client_staging_dir)
-                } else {
-                    // Clean up any residual staging directory from previous custom client
-                    let staging_dir = crate::platform::get_custom_client_staging_dir();
-                    hbb_common::allow_err!(crate::platform::remove_custom_client_staging_dir(
-                        &staging_dir
-                    ));
-                    None
-                };
-                let update_launched = match crate::platform::launch_verified_exe_update_as_system(
-                    p,
-                    expected_sha256,
-                    expected_size,
-                    session_id,
-                ) {
-                    Ok(()) => {
-                        log::debug!("New version \"{}\" is launched.", version);
-                        true
-                    }
-                    Err(e) => {
-                        log::error!("Failed to run the new version \"{}\": {}", version, e);
-                        false
-                    }
-                };
-                if !update_launched {
-                    if let Some(dir) = custom_client_staging_dir {
-                        hbb_common::allow_err!(crate::platform::remove_custom_client_staging_dir(
-                            &dir
-                        ));
-                    }
-                    remove_update_file(file_path);
-                }
-            }
-        } else {
-            log::error!(
-                "Failed to get the current process session id, Error {}",
-                std::io::Error::last_os_error()
-            );
-            remove_update_file(file_path);
-        }
-    } else {
+    let Some(p) = file_path.to_str() else {
         // unreachable!()
-        log::error!(
+        bail!(
             "Failed to convert the file path to string: {}",
             file_path.display()
         );
+    };
+    let Some(session_id) = crate::platform::get_current_process_session_id() else {
+        let err = std::io::Error::last_os_error();
+        remove_update_file(file_path);
+        bail!(
+            "Failed to get the current process session id, Error {}",
+            err
+        );
+    };
+    if update_msi {
+        let (update_file, update_path) =
+            verified_update_path(p, expected_sha256, "msi", file_path)?;
+        let result = crate::platform::update_me_msi(&update_path, expected_sha256, true);
+        update_file.cleanup();
+        match result {
+            Ok(_) => {
+                log::info!("New version \"{}\" updated.", version);
+                Ok(())
+            }
+            Err(e) => {
+                remove_update_file(file_path);
+                bail!(
+                    "Failed to install the new msi version  \"{}\": {}",
+                    version,
+                    e
+                );
+            }
+        }
+    } else {
+        // MF Suporte: o exe não é mais copiado para %TEMP% (C:\Windows\Temp, onde usuário
+        // comum cria arquivos e poderia plantar DLL). A cópia, a conferência do sha256 e a
+        // execução acontecem numa pasta protegida (só SYSTEM/Administradores): ver
+        // platform::windows::verified_update::launch_verified_exe_update_as_system.
+        let custom_client_staging_dir = if crate::is_custom_client() {
+            let custom_client_staging_dir = crate::platform::get_custom_client_staging_dir();
+            if let Err(e) = crate::platform::handle_custom_client_staging_dir_before_update(
+                &custom_client_staging_dir,
+            ) {
+                remove_update_file(file_path);
+                bail!(
+                    "Failed to handle custom client staging dir before update: {}",
+                    e
+                );
+            }
+            Some(custom_client_staging_dir)
+        } else {
+            // Clean up any residual staging directory from previous custom client
+            let staging_dir = crate::platform::get_custom_client_staging_dir();
+            hbb_common::allow_err!(crate::platform::remove_custom_client_staging_dir(
+                &staging_dir
+            ));
+            None
+        };
+        log::info!(
+            "MF Suporte: lançando o instalador \"{}\" --update na sessão {}",
+            version,
+            session_id
+        );
+        match crate::platform::launch_verified_exe_update_as_system(
+            p,
+            expected_sha256,
+            expected_size,
+            session_id,
+        ) {
+            Ok(()) => {
+                log::info!("New version \"{}\" is launched.", version);
+                Ok(())
+            }
+            Err(e) => {
+                if let Some(dir) = custom_client_staging_dir {
+                    hbb_common::allow_err!(crate::platform::remove_custom_client_staging_dir(
+                        &dir
+                    ));
+                }
+                remove_update_file(file_path);
+                bail!("Failed to run the new version \"{}\": {}", version, e);
+            }
+        }
     }
 }
 
@@ -641,4 +810,74 @@ pub fn check_update_as_root() -> ResultType<bool> {
         );
     }
     result.map(|_| true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn auto_check_retries_soon_after_failure_or_active_connection() {
+        // Antes, falhar na primeira checagem (ex.: rede fora logo depois do boot) empurrava a
+        // próxima para 24 h.
+        assert_eq!(
+            next_auto_check_interval(&Err(hbb_common::anyhow::anyhow!("rede")), 0),
+            RETRY_INTERVAL
+        );
+        assert_eq!(
+            next_auto_check_interval(&Ok(UpdateOutcome::SkippedActiveConns), 0),
+            RETRY_INTERVAL
+        );
+        assert_eq!(
+            next_auto_check_interval(&Ok(UpdateOutcome::NoUpdate), 0),
+            DUR_ONE_DAY
+        );
+        assert_eq!(
+            next_auto_check_interval(&Ok(UpdateOutcome::Disabled), 0),
+            DUR_ONE_DAY
+        );
+        assert!(RETRY_INTERVAL >= MIN_INTERVAL);
+        assert!(RETRY_INTERVAL > INSTALLER_GRACE);
+    }
+
+    #[test]
+    fn failing_installer_is_not_relaunched_every_30_minutes_forever() {
+        // 1º lançamento e o serviço continua vivo: tenta de novo cedo.
+        assert_eq!(
+            next_auto_check_interval(&Ok(UpdateOutcome::Launched), 1),
+            RETRY_INTERVAL
+        );
+        // A partir do 2º sem reiniciar: volta a 1 vez por dia.
+        assert_eq!(
+            next_auto_check_interval(&Ok(UpdateOutcome::Launched), MAX_QUICK_RELAUNCHES),
+            DUR_ONE_DAY
+        );
+        assert_eq!(
+            next_auto_check_interval(&Ok(UpdateOutcome::Launched), 7),
+            DUR_ONE_DAY
+        );
+        // O contador não afeta falha de rede nem conexão ativa.
+        assert_eq!(
+            next_auto_check_interval(&Err(hbb_common::anyhow::anyhow!("rede")), 7),
+            RETRY_INTERVAL
+        );
+    }
+
+    #[test]
+    fn no_second_installer_within_grace_period() {
+        let now = Instant::now();
+        assert!(!launched_recently(None, now));
+        assert!(launched_recently(Some(now), now));
+        assert!(launched_recently(
+            Some(now),
+            now + INSTALLER_GRACE - Duration::from_secs(1)
+        ));
+        assert!(!launched_recently(Some(now), now + INSTALLER_GRACE));
+        assert!(!launched_recently(
+            Some(now),
+            now + INSTALLER_GRACE + Duration::from_secs(60)
+        ));
+        // Instante do lançamento no futuro (não deveria acontecer): conta como recente.
+        assert!(launched_recently(Some(now + Duration::from_secs(10)), now));
+    }
 }

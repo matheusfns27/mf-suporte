@@ -834,5 +834,21 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Enable Unicode input", "Habilitar entrada Unicode"),
         ("unicode-input-tip", "Captura texto Unicode enviado por ferramentas como o KeePassXC Auto-Type. Requer a fonte de entrada 1."),
         ("Remote terminal access requires an active desktop session", "O acesso remoto ao terminal requer uma sessão ativa da área de trabalho"),
+        // MF Suporte: atualização pedida pelo usuário (src/updater/manual.rs).
+        ("mf-update-check", "Buscar atualizações"),
+        ("mf-update-checking", "Buscando atualizações…"),
+        ("mf-update-latest-{}-tip", "Você já está na versão mais recente ({})."),
+        ("mf-update-available-{}-tip", "Nova versão {} disponível. Deseja atualizar agora?"),
+        ("mf-update-check-error-tip", "Não foi possível verificar atualizações agora. Tente mais tarde."),
+        ("mf-update-yes", "Sim"),
+        ("mf-update-not-now", "Agora não"),
+        ("mf-update-updating", "Atualizando o MF Suporte…"),
+        ("mf-update-updating-tip", "Baixando e instalando a nova versão. O programa vai fechar e abrir sozinho."),
+        ("mf-update-step-checking", "Verificando a nova versão…"),
+        ("mf-update-step-downloading-{}", "Baixando: {}"),
+        ("mf-update-step-installing", "Instalando…"),
+        ("mf-update-failed-tip", "Não foi possível atualizar agora. Tente mais tarde."),
+        ("mf-update-background-tip", "A atualização continua em segundo plano."),
+        ("mf-update-portable-tip", "Versão portátil: baixe a nova versão em mfsolution.tech/suporte"),
     ].iter().cloned().collect();
 }

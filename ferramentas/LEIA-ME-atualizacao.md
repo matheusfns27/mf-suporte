@@ -13,6 +13,27 @@ Instala em silêncio, só quando não há conexão ativa.
 
 A chave privada fica **só** no PC do Matheus. O GitHub nunca a recebe.
 
+### Atualização pedida pelo usuário (a partir da r6)
+
+- **Sobre → "Buscar atualizações"** e, ao abrir a janela principal, uma verificação em segundo
+  plano que só pergunta se houver versão nova ("Agora não" volta a perguntar na próxima abertura).
+  A tela (usuário comum) só verifica, pelo mesmo caminho assinado acima.
+- **"Sim"** manda ao serviço (`--server`, SYSTEM) a mensagem IPC `MfUpdateNow`, **sem parâmetros**.
+  O serviço refaz a verificação sozinho e instala pelo caminho de sempre, sem UAC, mesmo com
+  conexão ativa (o usuário pediu). Um pedido por vez; repetidos são ignorados, e pedidos aceitos
+  têm 10 s de intervalo mínimo. Depois de lançar o instalador, nenhum outro é lançado por 5 min;
+  se o instalador falhar 2 vezes sem o serviço reiniciar, o arquivo baixado é apagado e a
+  checagem automática volta a 1 vez por dia. "Fechar" no diálogo só fecha a tela: a atualização
+  continua no serviço. A tela acompanha
+  por `MfUpdateStatus` (verificando / baixando / instalando / erro). Código: `src/updater/manual.rs`.
+- O `--update` do instalador fecha e reabre a janela principal e a bandeja na sessão do usuário.
+- Portátil: o Sobre mostra só "Versão portátil: baixe a nova versão em mfsolution.tech/suporte".
+- **Diagnóstico:** o log do processo `--server` (pasta `log\server` do MF Suporte da conta
+  SYSTEM; o caminho exato não foi conferido) tem uma linha `MF Suporte:` para cada passo: início da checagem
+  (automática/manual), versão encontrada ou "sem atualização", adiada por conexão ativa, início e
+  fim do download com o tamanho, sha256 conferido, lançamento do instalador, erro com a causa e a
+  próxima checagem. Falha na checagem automática tenta de novo em 30 min (antes: 24 h).
+
 ## Publicar uma versão nova
 
 O GitHub Actions cria a release como **rascunho**. Rascunho nunca é o "latest": os programas

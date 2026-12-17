@@ -14,6 +14,7 @@ import 'package:flutter_hbb/common/widgets/keyboard_shortcuts/page_body.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_keyboard_shortcuts_page.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_tab_page.dart';
 import 'package:flutter_hbb/desktop/widgets/remote_toolbar.dart';
+import 'package:flutter_hbb/desktop/widgets/mf_update.dart';
 import 'package:flutter_hbb/mobile/widgets/dialog.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/printer_model.dart';
@@ -2651,6 +2652,24 @@ class _AboutState extends State<_About> {
               SelectionArea(
                   child: Text('${translate('Version')}: $version')
                       .marginSymmetric(vertical: 4.0)),
+              // MF Suporte: atualização pedida pelo usuário (instalada: pelo serviço, sem UAC).
+              if (isWindows)
+                (bind.mainIsInstalled()
+                        ? Align(
+                            alignment: Alignment.centerLeft,
+                            child: ElevatedButton.icon(
+                              icon: const Icon(Icons.system_update_alt, size: 18),
+                              label: Text(translate('mf-update-check')),
+                              onPressed: () => mfCheckUpdateManual(),
+                            ),
+                          )
+                        : InkWell(
+                            onTap: () {
+                              launchUrlString('https://mfsolution.tech/suporte/');
+                            },
+                            child: Text(translate('mf-update-portable-tip')),
+                          ))
+                    .marginSymmetric(vertical: 4.0),
               SelectionArea(
                   child: Text('${translate('Build Date')}: $buildDate')
                       .marginSymmetric(vertical: 4.0)),

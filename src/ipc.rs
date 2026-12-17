@@ -526,6 +526,14 @@ pub enum Data {
     SocksWs(Option<Box<(Option<config::Socks5Server>, String)>>),
     #[cfg(target_os = "macos")]
     HasNoActiveConns(Option<bool>),
+    /// MF Suporte: tela -> serviço (`--server`, SYSTEM): "atualizar agora para a última versão
+    /// assinada". Sem parâmetros de propósito: nenhuma URL, caminho, hash ou versão vem da tela;
+    /// o serviço refaz a verificação sozinho (updater::manual). Responde `MfUpdateStatus(Some)`.
+    #[cfg(target_os = "windows")]
+    MfUpdateNow,
+    /// MF Suporte: a tela manda `None` para consultar; o serviço responde `Some(estado)`.
+    #[cfg(target_os = "windows")]
+    MfUpdateStatus(Option<crate::updater::MfUpdateState>),
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     Whiteboard((String, crate::whiteboard::CustomEvent)),
     ControlPermissionsRemoteModify(Option<bool>),
@@ -1247,6 +1255,19 @@ async fn handle(data: Data, stream: &mut Connection) {
                     .send(&Data::ControlledSessionCount(
                         crate::Connection::alive_conns().len()
                     ))
+                    .await
+            );
+        }
+        #[cfg(target_os = "windows")]
+        Data::MfUpdateNow => {
+            let state = crate::updater::request_manual_update();
+            allow_err!(stream.send(&Data::MfUpdateStatus(Some(state))).await);
+        }
+        #[cfg(target_os = "windows")]
+        Data::MfUpdateStatus(None) => {
+            allow_err!(
+                stream
+                    .send(&Data::MfUpdateStatus(Some(crate::updater::mf_update_state())))
                     .await
             );
         }
@@ -2411,6 +2432,26 @@ pub async fn clear_wayland_screencast_restore_token(key: String) -> ResultType<b
         return Ok(v.is_empty());
     }
     return Ok(false);
+}
+
+/// MF Suporte: tela -> serviço. `start = true` pede a atualização (`MfUpdateNow`, sem
+/// parâmetros); `false` só consulta o estado. Devolve o estado informado pelo serviço.
+#[cfg(target_os = "windows")]
+#[tokio::main(flavor = "current_thread")]
+pub async fn mf_update_ipc(start: bool) -> ResultType<crate::updater::MfUpdateState> {
+    const TIMEOUT_MS: u64 = 2_000;
+    let mut c = connect(TIMEOUT_MS, "").await?;
+    let request = if start {
+        Data::MfUpdateNow
+    } else {
+        Data::MfUpdateStatus(None)
+    };
+    c.send(&request).await?;
+    match c.next_timeout(TIMEOUT_MS).await? {
+        Some(Data::MfUpdateStatus(Some(state))) => Ok(state),
+        Some(_) => bail!("unexpected MF update IPC response"),
+        None => bail!("MF update IPC closed"),
+    }
 }
 
 #[cfg(all(

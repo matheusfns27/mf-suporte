@@ -3,9 +3,37 @@ use hbb_common::{bail, log, ResultType};
 use std::{
     io::{Read, Seek, Write},
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
 };
 
 const UPDATE_FILE_CREATE_ATTEMPTS: usize = 16;
+
+// MF Suporte: bytes já recebidos do download em andamento (a tela mostra "Baixando: X de Y MB"
+// na atualização pedida pelo usuário). Só informativo: a conferência de tamanho e sha256 não
+// depende dele.
+static DOWNLOADED_BYTES: AtomicU64 = AtomicU64::new(0);
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(super) fn downloaded_bytes() -> u64 {
+    DOWNLOADED_BYTES.load(Ordering::Relaxed)
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(super) fn reset_downloaded_bytes() {
+    DOWNLOADED_BYTES.store(0, Ordering::Relaxed);
+}
+
+struct CountingReader<R> {
+    inner: R,
+}
+
+impl<R: Read> Read for CountingReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        DOWNLOADED_BYTES.fetch_add(n as u64, Ordering::Relaxed);
+        Ok(n)
+    }
+}
 
 pub(super) fn ensure_verified_update_artifact(
     download_url: &str,
@@ -13,10 +41,18 @@ pub(super) fn ensure_verified_update_artifact(
     expected_size: u64,
     expected_sha256: &str,
 ) -> ResultType<()> {
+    DOWNLOADED_BYTES.store(0, Ordering::Relaxed);
     if let Some(file_size) = cached_update_artifact_size(file_path)? {
         if file_size == expected_size {
             match verify_file_sha256(file_path, expected_sha256) {
-                Ok(()) => return Ok(()),
+                Ok(()) => {
+                    log::info!(
+                        "MF Suporte: usando o arquivo já baixado {} (tamanho e sha256 conferidos)",
+                        file_path.display()
+                    );
+                    DOWNLOADED_BYTES.store(expected_size, Ordering::Relaxed);
+                    return Ok(());
+                }
                 Err(e) => {
                     log::warn!("Removing cached update file with invalid SHA256: {}", e);
                     remove_cached_update_artifact(file_path)?;
@@ -40,7 +76,9 @@ pub(super) fn ensure_verified_update_artifact(
             response.status()
         );
     }
-    let mut limited_response = response.take(expected_size.saturating_add(1));
+    let mut limited_response = CountingReader {
+        inner: response.take(expected_size.saturating_add(1)),
+    };
     write_verified_update_artifact(
         file_path,
         &mut limited_response,

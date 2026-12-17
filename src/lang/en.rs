@@ -296,5 +296,21 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("wayland-drm-tip", "For unattended access on Wayland, try DRM screen capture, or use X11 if it does not work."),
         ("login-wayland-drm-tip", "To access the Wayland login screen, try DRM screen capture or switch it to X11."),
         ("unicode-input-tip", "Capture Unicode text sent by tools such as KeePassXC Auto-Type. Requires input source 1."),
+        // MF Suporte: atualização pedida pelo usuário (src/updater/manual.rs).
+        ("mf-update-check", "Check for updates"),
+        ("mf-update-checking", "Checking for updates…"),
+        ("mf-update-latest-{}-tip", "You already have the latest version ({})."),
+        ("mf-update-available-{}-tip", "New version {} is available. Update now?"),
+        ("mf-update-check-error-tip", "Could not check for updates right now. Please try again later."),
+        ("mf-update-yes", "Yes"),
+        ("mf-update-not-now", "Not now"),
+        ("mf-update-updating", "Updating MF Suporte…"),
+        ("mf-update-updating-tip", "Downloading and installing the new version. The program will close and reopen by itself."),
+        ("mf-update-step-checking", "Checking the new version…"),
+        ("mf-update-step-downloading-{}", "Downloading: {}"),
+        ("mf-update-step-installing", "Installing…"),
+        ("mf-update-failed-tip", "Could not update right now. Please try again later."),
+        ("mf-update-background-tip", "The update continues in the background."),
+        ("mf-update-portable-tip", "Portable version: download the new version at mfsolution.tech/suporte"),
     ].iter().cloned().collect();
 }

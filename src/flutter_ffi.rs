@@ -2800,6 +2800,20 @@ pub fn main_get_common(key: String) -> String {
         };
         #[cfg(not(target_os = "linux"))]
         return String::new();
+    } else if key == "mf-update-check" {
+        // MF Suporte: a tela só verifica se há versão assinada mais nova (rede, bloqueante: fica
+        // no caminho assíncrono do FFI). Instalar é com o serviço: "mf-update-start".
+        #[cfg(target_os = "windows")]
+        return crate::updater::gui_check_available_json();
+        #[cfg(not(target_os = "windows"))]
+        return r#"{"status":"error"}"#.to_owned();
+    } else if key == "mf-update-start" || key == "mf-update-status" {
+        // MF Suporte: pede ao serviço, por IPC e sem parâmetros, a atualização para a última
+        // versão assinada, ou consulta o estado dela.
+        #[cfg(target_os = "windows")]
+        return crate::updater::gui_update_ipc_json(key == "mf-update-start");
+        #[cfg(not(target_os = "windows"))]
+        return r#"{"state":"unreachable"}"#.to_owned();
     } else if key == "permanent-password-set" {
         return ui_interface::is_permanent_password_set().to_string();
     } else if key == "local-permanent-password-set" {
@@ -2845,6 +2859,10 @@ pub fn main_get_common_sync(key: String) -> SyncReturn<String> {
     // Metadata verification performs blocking network requests. Keep this key on
     // the asynchronous FFI path to avoid blocking the calling Flutter isolate.
     if key.starts_with("verified-download-url-") {
+        return SyncReturn("error:unsupported".to_owned());
+    }
+    // MF Suporte: rede e IPC; só pelo caminho assíncrono.
+    if key.starts_with("mf-update-") {
         return SyncReturn("error:unsupported".to_owned());
     }
     SyncReturn(main_get_common(key))
