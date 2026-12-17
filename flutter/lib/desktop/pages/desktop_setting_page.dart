@@ -416,15 +416,17 @@ class _GeneralState extends State<_General> {
     return ListView(
       controller: scrollController,
       children: [
-        if (!isWeb) service(),
-        theme(),
-        _Card(title: 'Language', children: [language()]),
-        if (!isWeb) hwcodec(),
-        if (!isWeb) audio(context),
-        if (!isWeb) record(context),
-        if (!isWeb) WaylandCard(),
-        other(),
-        if (!bind.isIncomingOnly()) keyboardShortcuts(),
+        _CardColumns(children: [
+          if (!isWeb) service(),
+          theme(),
+          _Card(title: 'Language', children: [language()]),
+          if (!isWeb) hwcodec(),
+          if (!isWeb) audio(context),
+          if (!isWeb) record(context),
+          if (!isWeb) WaylandCard(),
+          other(),
+          if (!bind.isIncomingOnly()) keyboardShortcuts(),
+        ]),
       ],
     ).marginOnly(bottom: _kListViewBottomMargin);
   }
@@ -1045,7 +1047,7 @@ class _SafetyState extends State<_Safety> with AutomaticKeepAliveClientMixin {
             }),
             preventMouseKeyBuilder(
               block: locked,
-              child: Column(children: [
+              child: _CardColumns(children: [
                 permissions(context),
                 password(context),
                 _Card(title: '2FA', children: [tfa()]),
@@ -2035,14 +2037,16 @@ class _DisplayState extends State<_Display> {
   Widget build(BuildContext context) {
     final scrollController = ScrollController();
     return ListView(controller: scrollController, children: [
-      viewStyle(context),
-      scrollStyle(context),
-      imageQuality(context),
-      codec(context),
-      if (isDesktop) trackpadSpeed(context),
-      if (shouldShowKeyboardModeSetting()) keyboardMode(),
-      if (!isWeb) privacyModeImpl(context),
-      other(context),
+      _CardColumns(children: [
+        viewStyle(context),
+        scrollStyle(context),
+        imageQuality(context),
+        codec(context),
+        if (isDesktop) trackpadSpeed(context),
+        if (shouldShowKeyboardModeSetting()) keyboardMode(),
+        if (!isWeb) privacyModeImpl(context),
+        other(context),
+      ]),
     ]).marginOnly(bottom: _kListViewBottomMargin);
   }
 
@@ -2474,8 +2478,10 @@ class __PrinterState extends State<_Printer> {
   Widget build(BuildContext context) {
     final scrollController = ScrollController();
     return ListView(controller: scrollController, children: [
-      outgoing(context),
-      incoming(context),
+      _CardColumns(children: [
+        outgoing(context),
+        incoming(context),
+      ]),
     ]).marginOnly(bottom: _kListViewBottomMargin);
   }
 
@@ -2736,6 +2742,39 @@ class _AboutState extends State<_About> {
 //#region components
 
 // ignore: non_constant_identifier_names
+/// MF Suporte: distribui os cartões em colunas conforme a largura disponível
+/// (1 coluna na janela estreita, até 3 na larga), recalculando ao redimensionar.
+/// A ordem é mantida da esquerda para a direita, linha a linha.
+class _CardColumns extends StatelessWidget {
+  final List<Widget> children;
+  const _CardColumns({required this.children});
+
+  static const double _colWidth = _kCardFixedWidth + _kCardLeftMargin;
+  static const int _maxCols = 3;
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(builder: (context, constraints) {
+      final cols = ((constraints.maxWidth - _kCardLeftMargin) / _colWidth)
+          .floor()
+          .clamp(1, _maxCols);
+      if (cols <= 1 || children.length <= 1) {
+        return Column(children: children);
+      }
+      final columns = List.generate(cols, (_) => <Widget>[]);
+      for (var i = 0; i < children.length; i++) {
+        columns[i % cols].add(children[i]);
+      }
+      return Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: columns
+            .map((c) => SizedBox(width: _colWidth, child: Column(children: c)))
+            .toList(),
+      );
+    });
+  }
+}
+
 Widget _Card(
     {required String title,
     required List<Widget> children,
