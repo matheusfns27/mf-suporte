@@ -130,6 +130,20 @@ String _mfDismissedAvailable = '';
 /// Voltas do vigia sem consultar a rede depois de uma consulta que não gerou pergunta.
 int _mfWatcherSkip = 0;
 
+/// Modo aviso: a pergunta ficou para depois porque havia sessão remota ativa; o vigia pergunta
+/// ao serviço a cada minuto (sem rede) e faz a checagem quando a sessão acabar.
+bool _mfAskAfterSession = false;
+
+/// O serviço diz que há sessão remota ativa? Sem resposta do serviço = não (sem serviço não há
+/// instalação, e a tela segue como antes).
+Future<bool> _mfSessionActive() async {
+  try {
+    return await bind.mainGetCommon(key: 'mf-update-conns') == 'true';
+  } catch (_) {
+    return false;
+  }
+}
+
 /// Ao abrir a janela principal: verifica em segundo plano (se "Ao abrir o aplicativo" estiver
 /// ligado) e, a cada minuto, vigia o aviso gravado pelo serviço (modo "mostrar aviso").
 /// Versão nova: modo aviso pergunta; modo silencioso manda o serviço instalar sem perguntar.
@@ -155,8 +169,8 @@ void mfCheckUpdateOnOpen() {
     // Já dispensado ("Agora não") com este mesmo aviso: não consulta o GitHub de novo até o
     // serviço gravar outro valor.
     if (mfUpdateNotifyMode() &&
-        pending.isNotEmpty &&
-        pending != _mfDismissedAvailable) {
+        (_mfAskAfterSession ||
+            (pending.isNotEmpty && pending != _mfDismissedAvailable))) {
       await _mfAutoCheck(fromWatcher: true);
     }
   });
@@ -165,6 +179,15 @@ void mfCheckUpdateOnOpen() {
 Future<void> _mfAutoCheck({bool fromWatcher = false}) async {
   if (_mfUpdateBusy) {
     return;
+  }
+  // Modo aviso: nunca pergunta durante uma sessão remota ("Sim" fecharia a sessão). Espera ela
+  // acabar, sem consultar o GitHub enquanto isso.
+  if (mfUpdateNotifyMode()) {
+    if (await _mfSessionActive()) {
+      _mfAskAfterSession = true;
+      return;
+    }
+    _mfAskAfterSession = false;
   }
   final result = await _mfGetJson('mf-update-check');
   if (_mfUpdateBusy) {
@@ -182,7 +205,7 @@ Future<void> _mfAutoCheck({bool fromWatcher = false}) async {
         return;
       }
       _mfUpdateBusy = true;
-      _mfAskUpdate(version);
+      _mfAskUpdate(version, auto: true);
       return;
     }
     if (!fromWatcher) {
@@ -202,7 +225,9 @@ Future<void> _mfAutoCheck({bool fromWatcher = false}) async {
 
 /// "Nova versão X disponível. Deseja atualizar agora?" [Sim] [Agora não].
 /// Clicar fora ou Esc = "Agora não". Espera `_mfUpdateBusy` já ligado.
-void _mfAskUpdate(String version) {
+/// `auto`: pergunta automática do modo aviso (espera a sessão remota acabar). O botão manual
+/// (Sobre e cartão) passa `false`: quem clicou decidiu, como antes.
+void _mfAskUpdate(String version, {bool auto = false}) {
   var accepted = false;
   gFFI.dialogManager
       .show<void>(
@@ -225,7 +250,14 @@ void _mfAskUpdate(String version) {
     tag: _kTagAsk,
     clickMaskDismiss: true,
   )
-      .then((_) {
+      .then((_) async {
+    // A sessão começou com a pergunta aberta: "Sim" agora fecharia a sessão. Pergunta de novo
+    // quando ela acabar.
+    if (auto && accepted && await _mfSessionActive()) {
+      _mfAskAfterSession = true;
+      _mfUpdateBusy = false;
+      return;
+    }
     // Respondido (Sim ou Agora não): o vigia não pergunta de novo pela mesma versão, nem se a
     // atualização aceita falhar ou o usuário fechar o andamento (senão volta a cada minuto).
     // Continua valendo o botão "Buscar e atualizar agora" e a proteção dos 7 dias do serviço.

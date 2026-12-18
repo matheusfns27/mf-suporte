@@ -6,8 +6,8 @@ mod schedule;
 
 #[cfg(target_os = "windows")]
 pub use manual::{
-    gui_check_available_json, gui_update_ipc_json, mf_update_state, request_auto_update,
-    request_manual_update, MfUpdateState,
+    gui_active_conns_json, gui_check_available_json, gui_update_ipc_json, mf_update_state,
+    request_auto_update, request_manual_update, MfUpdateState,
 };
 
 use crate::common::do_check_software_update;

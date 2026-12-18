@@ -2807,6 +2807,12 @@ pub fn main_get_common(key: String) -> String {
         return crate::updater::gui_check_available_json();
         #[cfg(not(target_os = "windows"))]
         return r#"{"status":"error"}"#.to_owned();
+    } else if key == "mf-update-conns" {
+        // MF Suporte: há sessão remota ativa? (pergunta do modo aviso espera ela acabar)
+        #[cfg(target_os = "windows")]
+        return crate::updater::gui_active_conns_json();
+        #[cfg(not(target_os = "windows"))]
+        return "unreachable".to_owned();
     } else if key == "mf-update-start"
         || key == "mf-update-auto-start"
         || key == "mf-update-status"

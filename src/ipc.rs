@@ -539,6 +539,10 @@ pub enum Data {
     /// MF Suporte: a tela manda `None` para consultar; o serviço responde `Some(estado)`.
     #[cfg(target_os = "windows")]
     MfUpdateStatus(Option<crate::updater::MfUpdateState>),
+    /// MF Suporte: a tela manda `None` ("há sessão remota ativa?"); o serviço responde
+    /// `Some(true/false)`. No modo aviso, a pergunta de atualização espera a sessão acabar.
+    #[cfg(target_os = "windows")]
+    MfActiveConns(Option<bool>),
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     Whiteboard((String, crate::whiteboard::CustomEvent)),
     ControlPermissionsRemoteModify(Option<bool>),
@@ -1274,6 +1278,11 @@ async fn handle(data: Data, stream: &mut Connection) {
         Data::MfUpdateAutoNow => {
             let state = crate::updater::request_auto_update();
             allow_err!(stream.send(&Data::MfUpdateStatus(Some(state))).await);
+        }
+        #[cfg(target_os = "windows")]
+        Data::MfActiveConns(None) => {
+            let active = !crate::updater::has_no_active_conns();
+            allow_err!(stream.send(&Data::MfActiveConns(Some(active))).await);
         }
         #[cfg(target_os = "windows")]
         Data::MfUpdateStatus(None) => {
@@ -2487,6 +2496,20 @@ pub async fn mf_update_ipc(start: bool, auto: bool) -> ResultType<crate::updater
         Some(Data::MfUpdateStatus(Some(state))) => Ok(state),
         Some(_) => bail!("unexpected MF update IPC response"),
         None => bail!("MF update IPC closed"),
+    }
+}
+
+/// MF Suporte: tela -> serviço: há sessão remota ativa (`MfActiveConns`)?
+#[cfg(target_os = "windows")]
+#[tokio::main(flavor = "current_thread")]
+pub async fn mf_active_conns_ipc() -> ResultType<bool> {
+    const TIMEOUT_MS: u64 = 2_000;
+    let mut c = connect(TIMEOUT_MS, "").await?;
+    c.send(&Data::MfActiveConns(None)).await?;
+    match c.next_timeout(TIMEOUT_MS).await? {
+        Some(Data::MfActiveConns(Some(active))) => Ok(active),
+        Some(_) => bail!("unexpected MF active conns IPC response"),
+        None => bail!("MF active conns IPC closed"),
     }
 }
 

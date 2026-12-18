@@ -312,6 +312,20 @@ pub fn gui_check_available_json() -> String {
     value.to_string()
 }
 
+/// "true" se o serviço disser que há sessão remota ativa, "false" se não houver, "unreachable"
+/// se o serviço não responder (a tela então segue como antes: sem serviço não há instalação).
+pub fn gui_active_conns_json() -> String {
+    let result = std::thread::spawn(crate::ipc::mf_active_conns_ipc).join();
+    match result {
+        Ok(Ok(active)) => active.to_string(),
+        Ok(Err(err)) => {
+            log::trace!("MF Suporte: serviço não respondeu se há sessão ativa: {}", err);
+            "unreachable".to_owned()
+        }
+        Err(_) => "unreachable".to_owned(),
+    }
+}
+
 /// Tela: pede a atualização (`start = true`) ou consulta o estado, por IPC ao serviço.
 /// Se o serviço não responder, devolve `{"state": "unreachable"}` (esperado durante a
 /// instalação, quando o serviço é encerrado).
