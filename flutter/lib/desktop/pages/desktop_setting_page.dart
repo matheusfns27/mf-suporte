@@ -2750,17 +2750,22 @@ class _CardColumns extends StatelessWidget {
   const _CardColumns({required this.children});
 
   static const double _colWidth = _kCardFixedWidth + _kCardLeftMargin;
+  // O cartão pode encolher até esta largura para caber mais uma coluna
+  // (ex.: janela de 1280 px, que com 540 px por cartão ficaria com 1 coluna só).
+  static const double _minCardWidth = 480;
   static const int _maxCols = 3;
 
   @override
   Widget build(BuildContext context) {
     return LayoutBuilder(builder: (context, constraints) {
-      final cols = ((constraints.maxWidth - _kCardLeftMargin) / _colWidth)
+      final avail = constraints.maxWidth - _kCardLeftMargin;
+      final cols = (avail / (_minCardWidth + _kCardLeftMargin))
           .floor()
           .clamp(1, _maxCols);
       if (cols <= 1 || children.length <= 1) {
         return Column(children: children);
       }
+      final colWidth = (avail / cols).clamp(0.0, _colWidth).toDouble();
       final columns = List.generate(cols, (_) => <Widget>[]);
       for (var i = 0; i < children.length; i++) {
         columns[i % cols].add(children[i]);
@@ -2768,7 +2773,7 @@ class _CardColumns extends StatelessWidget {
       return Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: columns
-            .map((c) => SizedBox(width: _colWidth, child: Column(children: c)))
+            .map((c) => SizedBox(width: colWidth, child: Column(children: c)))
             .toList(),
       );
     });
