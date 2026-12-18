@@ -1,7 +1,8 @@
 # Atualização automática do MF Suporte
 
-O MF Suporte **instalado** (o portátil não se atualiza) verifica 30 s depois de iniciar e
-depois uma vez por dia. Ele baixa do GitHub do fork:
+O MF Suporte **instalado** (o portátil não se atualiza) verifica quando a agenda do cartão
+**Configurações → Geral → Atualizações** manda (ver abaixo; de fábrica: 30 s depois de iniciar o
+Windows e ao abrir o aplicativo). Ele baixa do GitHub do fork:
 
 - `https://github.com/matheusfns27/mf-suporte/releases/latest/download/mfsuporte-update.json`
 - `https://github.com/matheusfns27/mf-suporte/releases/latest/download/mfsuporte-update.json.sig`
@@ -12,6 +13,53 @@ assinados, e se o N da tag `mf-v1.5.5-rN` for **maior** que o `MF_RELEASE` do pr
 Instala em silêncio, só quando não há conexão ativa.
 
 A chave privada fica **só** no PC do Matheus. O GitHub nunca a recebe.
+
+### Cartão "Atualizações" (Configurações → Geral)
+
+Qualquer usuário pode mudar (fica fora do cadeado de Segurança). Código: `src/updater/schedule.rs`
+(agenda, funções puras com testes), `src/updater.rs` (laço do serviço) e `mf_update.dart`.
+
+- **Gatilhos** (caixas): "Ao iniciar o Windows ou o serviço" (na prática, a cada início do
+  processo do serviço: ligar o PC, reiniciar o serviço; no máximo 1 checagem a cada 10 min dentro do mesmo processo; reiniciar o serviço zera essa conta), "Ao abrir o aplicativo", "Todo dia às HH:MM",
+  "Toda semana: <dia> às HH:MM". A tela não deixa desmarcar o último; se o serviço ler tudo
+  desligado, trata "Ao abrir o aplicativo" como ligado. Horários no relógio **local** da máquina.
+  Padrão de fábrica: iniciar + abrir ligados; diário e semanal desligados (12:00, segunda-feira).
+- **Modo** (vale para todos os gatilhos): "Atualizar em silêncio" (padrão) = o serviço baixa e
+  instala sozinho, sem perguntar; "Mostrar aviso na tela" = toda versão nova achada mostra
+  "Nova versão disponível, deseja atualizar?"; "Sim" atualiza, "Agora não" pergunta de novo na
+  próxima abertura da janela (ou na versão seguinte). Respondido (Sim ou Agora não), o vigia da
+  tela não pergunta de novo pela mesma versão enquanto a janela estiver aberta.
+- **Botão "Buscar e atualizar agora"**: o fluxo manual do Sobre, independente do modo.
+- **Opções** (gravadas pelo caminho normal das opções, lidas pelo serviço SYSTEM):
+  `mf-update-on-boot`, `mf-update-on-open`, `mf-update-daily`, `mf-update-daily-time`,
+  `mf-update-weekly`, `mf-update-weekly-day` (0 = domingo ... 6 = sábado), `mf-update-weekly-time`
+  (valores "Y"/"N" e "HH:MM"), `mf-update-mode` (`silent`/`notify`). O serviço grava
+  `mf-update-last-check` (segundos Unix da última verificação concluída) e, no modo aviso,
+  `mf-update-available` (número da release nova; a tela consulta a cada minuto e ao abrir, e o
+  serviço apaga o aviso se a release já estiver instalada) e `mf-update-available-since`
+  (segundos Unix da primeira vez que o aviso apareceu; uma release mais nova não zera a conta).
+- **Laço do serviço:** acorda a cada 1 min, relê as opções e verifica quando um horário marcado
+  venceu. **PC desligado no horário:** se a ocorrência mais recente (diária/semanal) é posterior à
+  última verificação, verifica uma vez depois que o serviço sobe (até 10 min depois, se "Ao iniciar" estiver
+  desligado). A checagem fixa de 24 h acabou:
+  ela agora é o gatilho diário opcional. Mantidos: nova tentativa em 30 min depois de erro ou
+  conexão ativa, `INSTALLER_GRACE`, limite de relançamentos do instalador (depois dele, só 1 vez
+  por dia) e o lock de execução única. No modo aviso, conexão ativa não adia a checagem (nada
+  é instalado).
+- **Proteções de 7 dias** (aprovadas pelo Matheus, `MAX_SECS_WITHOUT_UPDATE`): sem verificação
+  concluída há 7 dias (ou sem nenhuma), o serviço verifica de qualquer jeito, mesmo sem gatilho;
+  no modo aviso, um aviso pendente há 7 dias é instalado **em silêncio** (respeitando conexão
+  ativa: tenta de novo em 30 min). A tela mostra essa regra abaixo da opção "Mostrar aviso".
+- **Qualidade da imagem (r9):** padrão de fábrica "Personalizada" 100 % e 30 fps
+  (`DEFAULT_DISPLAY_SETTINGS` em `apply_mf_suporte`). A migração única `mf_migrar_qualidade`
+  (marcador `mf-migracao-qualidade-v1` no LocalConfig, só na janela principal) limpa o padrão do
+  usuário e grava "Personalizada 100" em cada computador salvo que já conectou (`platform`
+  preenchido). Computadores salvos que nunca conectaram ficam como estavam.
+- **Ao abrir o aplicativo:** só acontece se a opção estiver ligada. Modo silencioso: a tela pede
+  ao serviço (`mf-update-auto-start`, IPC `MfUpdateAutoNow`, sem parâmetros) uma checagem **como
+  a automática**: com conexão ativa não instala e o serviço tenta de novo em 30 min. Sem diálogo;
+  o programa fecha e reabre sozinho ao terminar. (`mf-update-start` é só o botão manual.)
+  Modo aviso: mostra o diálogo.
 
 ### Atualização pedida pelo usuário (a partir da r6)
 

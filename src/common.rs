@@ -2553,7 +2553,7 @@ pub const MF_PUB_KEY: &str = "oiKjFaNUc70z7hZSIr2EInKbrZaw2V4l884iKjMY3V8=";
 // Número da release deste executável: a tag publicada é mf-v<VERSION>-r<MF_RELEASE>
 // (o workflow confere). Subir 1 a cada versão nova; nunca reiniciar nem reaproveitar,
 // mesmo se a versão do RustDesk mudar: só instala metadados assinados com N maior que este.
-pub const MF_RELEASE: u32 = 8;
+pub const MF_RELEASE: u32 = 9;
 pub const MF_GITHUB_OWNER: &str = "matheusfns27";
 pub const MF_GITHUB_REPO: &str = "mf-suporte";
 pub const MF_TAG_PREFIX: &str = "mf-v";
@@ -2578,11 +2578,69 @@ fn apply_mf_suporte() {
     // Atualização automática e silenciosa ligada em todas as instalações (só do GitHub do
     // fork, com metadados assinados pela chave da MFSolution: ver updater.rs).
     forcar.insert(keys::OPTION_ALLOW_AUTO_UPDATE.to_owned(), "Y".to_owned());
+    drop(forcar);
+    // Qualidade de imagem padrão = "Personalizada 100" (o "Melhor qualidade" do RustDesk fica
+    // limitado a ~1,5x a taxa base; 100 = 2,0x, quantizador na faixa ótima). Quem interpreta o
+    // número é o lado remoto, então funciona também com PC remoto em versão antiga.
+    // DEFAULT (não OVERWRITE): o usuário continua podendo escolher outra qualidade.
+    let mut padrao = config::DEFAULT_DISPLAY_SETTINGS.write().unwrap();
+    padrao.insert(keys::OPTION_IMAGE_QUALITY.to_owned(), "custom".to_owned());
+    padrao.insert(keys::OPTION_CUSTOM_IMAGE_QUALITY.to_owned(), "100".to_owned());
+    padrao.insert(keys::OPTION_CUSTOM_FPS.to_owned(), "30".to_owned());
+}
+
+// Marcador (LocalConfig) da correção única das qualidades já salvas.
+const MF_MIGRACAO_QUALIDADE: &str = "mf-migracao-qualidade-v1";
+
+/// Uma única vez por usuário do Windows: o padrão salvo (_default) volta a seguir o novo padrão
+/// e todo computador já salvo no histórico passa para "Personalizada 100" (decisão do Matheus,
+/// 17/12/2026: perfis em "Balanceada"/"Melhor qualidade" ficavam com imagem fraca).
+/// Depois disso, o que o usuário escolher é respeitado.
+fn mf_migrar_qualidade() {
+    // Só no processo da janela principal (sem argumentos "--..."): --tray, --cm, --server,
+    // --service, --install, --update etc. não fazem a migração, para dois processos do mesmo
+    // usuário nunca regravarem os mesmos arquivos ao mesmo tempo (o principal é instância única).
+    if std::env::args_os()
+        .skip(1)
+        .any(|a| a.to_string_lossy().starts_with("--"))
+    {
+        return;
+    }
+    if config::LocalConfig::get_option(MF_MIGRACAO_QUALIDADE) == "Y" {
+        return;
+    }
+    let mut padrao_usuario = config::UserDefaultConfig::load();
+    padrao_usuario.set(keys::OPTION_IMAGE_QUALITY.to_owned(), String::new());
+    padrao_usuario.set(keys::OPTION_CUSTOM_IMAGE_QUALITY.to_owned(), String::new());
+    let mut alterados = 0;
+    // Não usa PeerConfig::peers(): ele APAGA o arquivo de um computador quando a leitura falha.
+    // Aqui, arquivo que não carregou direito (platform vazio) é deixado como está.
+    for (id, _, _) in config::PeerConfig::get_vec_id_modified_time_path(&None) {
+        let mut peer = config::PeerConfig::load(&id);
+        if peer.info.platform.is_empty() {
+            continue;
+        }
+        let ja_ok = peer.image_quality == "custom"
+            && peer.custom_image_quality.first().map_or(false, |q| *q >= 100);
+        if !ja_ok {
+            peer.image_quality = "custom".to_owned();
+            peer.custom_image_quality = vec![100];
+            // store_ preserva o trusted_device_v2 gravado no arquivo.
+            peer.store(&id);
+            alterados += 1;
+        }
+    }
+    config::LocalConfig::set_option(MF_MIGRACAO_QUALIDADE.to_owned(), "Y".to_owned());
+    log::info!(
+        "MF Suporte: qualidade de imagem migrada para Personalizada 100 ({} computadores)",
+        alterados
+    );
 }
 
 pub fn load_custom_client() {
     // MF Suporte: a marca embutida substitui o custom.txt (que nunca é lido neste fork).
     apply_mf_suporte();
+    mf_migrar_qualidade();
 }
 
 // Original do RustDesk, mantida sem uso para facilitar a junção com as versões novas.

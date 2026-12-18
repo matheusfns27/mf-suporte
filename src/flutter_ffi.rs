@@ -2807,11 +2807,18 @@ pub fn main_get_common(key: String) -> String {
         return crate::updater::gui_check_available_json();
         #[cfg(not(target_os = "windows"))]
         return r#"{"status":"error"}"#.to_owned();
-    } else if key == "mf-update-start" || key == "mf-update-status" {
+    } else if key == "mf-update-start"
+        || key == "mf-update-auto-start"
+        || key == "mf-update-status"
+    {
         // MF Suporte: pede ao serviço, por IPC e sem parâmetros, a atualização para a última
-        // versão assinada, ou consulta o estado dela.
+        // versão assinada ("start": manual, ignora conexão ativa; "auto-start": como a
+        // automática, respeita conexão ativa), ou consulta o estado dela.
         #[cfg(target_os = "windows")]
-        return crate::updater::gui_update_ipc_json(key == "mf-update-start");
+        return crate::updater::gui_update_ipc_json(
+            key == "mf-update-start",
+            key == "mf-update-auto-start",
+        );
         #[cfg(not(target_os = "windows"))]
         return r#"{"state":"unreachable"}"#.to_owned();
     } else if key == "permanent-password-set" {

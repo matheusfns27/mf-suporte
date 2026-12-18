@@ -531,6 +531,11 @@ pub enum Data {
     /// o serviço refaz a verificação sozinho (updater::manual). Responde `MfUpdateStatus(Some)`.
     #[cfg(target_os = "windows")]
     MfUpdateNow,
+    /// MF Suporte: tela -> serviço: "faça uma checagem como a automática agora" (modo silencioso,
+    /// ao abrir o aplicativo). Também sem parâmetros; respeita conexão ativa. Responde
+    /// `MfUpdateStatus(Some)`.
+    #[cfg(target_os = "windows")]
+    MfUpdateAutoNow,
     /// MF Suporte: a tela manda `None` para consultar; o serviço responde `Some(estado)`.
     #[cfg(target_os = "windows")]
     MfUpdateStatus(Option<crate::updater::MfUpdateState>),
@@ -1115,7 +1120,8 @@ async fn handle(data: Data, stream: &mut Connection) {
                 remove_preserved_keys(&mut v);
                 allow_err!(stream.send(&Data::Options(Some(v))).await);
             }
-            Some(value) => {
+            Some(mut value) => {
+                mf_keep_service_update_keys(&mut value);
                 let _chk = CheckIfRestart::new();
                 let _nat = CheckTestNatType::new();
                 if let Some(v) = value.get("privacy-mode-impl-key") {
@@ -1151,7 +1157,8 @@ async fn handle(data: Data, stream: &mut Connection) {
             allow_err!(stream.send(&Data::NatType(Some(t))).await);
         }
         Data::SyncConfig(Some(configs)) => {
-            let (config, config2) = *configs;
+            let (config, mut config2) = *configs;
+            mf_keep_service_update_keys(&mut config2.options);
             let _chk = CheckIfRestart::new();
             if let Err(error) = crate::trusted_devices::config::update(move || {
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -1261,6 +1268,11 @@ async fn handle(data: Data, stream: &mut Connection) {
         #[cfg(target_os = "windows")]
         Data::MfUpdateNow => {
             let state = crate::updater::request_manual_update();
+            allow_err!(stream.send(&Data::MfUpdateStatus(Some(state))).await);
+        }
+        #[cfg(target_os = "windows")]
+        Data::MfUpdateAutoNow => {
+            let state = crate::updater::request_auto_update();
             allow_err!(stream.send(&Data::MfUpdateStatus(Some(state))).await);
         }
         #[cfg(target_os = "windows")]
@@ -2115,6 +2127,27 @@ pub async fn get_rendezvous_server(ms_timeout: u64) -> (String, Vec<String>) {
     }
 }
 
+/// MF Suporte: chaves do atualizador gravadas só pelo serviço (ver `updater/schedule.rs`). A tela
+/// manda o mapa de opções inteiro, às vezes com cópia de até ~1 s atrás: o valor do serviço
+/// sempre vence, para um ajuste na tela logo depois de uma checagem não apagar a última
+/// verificação nem zerar a contagem dos 7 dias do aviso.
+const MF_SERVICE_UPDATE_KEYS: [&str; 3] = [
+    "mf-update-last-check",
+    "mf-update-available",
+    "mf-update-available-since",
+];
+
+fn mf_keep_service_update_keys(options: &mut HashMap<String, String>) {
+    for key in MF_SERVICE_UPDATE_KEYS {
+        let current = Config::get_option(key);
+        if current.is_empty() {
+            options.remove(key);
+        } else {
+            options.insert(key.to_owned(), current);
+        }
+    }
+}
+
 fn remove_preserved_keys(options: &mut HashMap<String, String>) {
     for &key in keys::IPC_PRESERVED_KEYS {
         options.remove(key);
@@ -2435,14 +2468,17 @@ pub async fn clear_wayland_screencast_restore_token(key: String) -> ResultType<b
 }
 
 /// MF Suporte: tela -> serviço. `start = true` pede a atualização (`MfUpdateNow`, sem
-/// parâmetros); `false` só consulta o estado. Devolve o estado informado pelo serviço.
+/// parâmetros); `auto = true` pede a checagem "como a automática" (`MfUpdateAutoNow`, respeita
+/// conexão ativa); sem nenhum dos dois só consulta o estado. Devolve o estado do serviço.
 #[cfg(target_os = "windows")]
 #[tokio::main(flavor = "current_thread")]
-pub async fn mf_update_ipc(start: bool) -> ResultType<crate::updater::MfUpdateState> {
+pub async fn mf_update_ipc(start: bool, auto: bool) -> ResultType<crate::updater::MfUpdateState> {
     const TIMEOUT_MS: u64 = 2_000;
     let mut c = connect(TIMEOUT_MS, "").await?;
     let request = if start {
         Data::MfUpdateNow
+    } else if auto {
+        Data::MfUpdateAutoNow
     } else {
         Data::MfUpdateStatus(None)
     };

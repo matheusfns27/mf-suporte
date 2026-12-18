@@ -111,6 +111,8 @@ pub(crate) fn state_after_manual_run(
         Ok(UpdateOutcome::Disabled) => MfUpdateState::Failed("desativada".to_owned()),
         // Não acontece no manual (ignora conexões ativas), mas fica coberto.
         Ok(UpdateOutcome::SkippedActiveConns) => MfUpdateState::Failed("conexão ativa".to_owned()),
+        // Só a checagem automática no modo "mostrar aviso" devolve isto; o manual nunca.
+        Ok(UpdateOutcome::NotifiedAvailable) => MfUpdateState::Failed("aviso".to_owned()),
         Err(_) => MfUpdateState::Failed("erro".to_owned()),
     }
 }
@@ -168,6 +170,17 @@ impl Drop for ManualRunGuard {
 /// Chamado pelo IPC (`Data::MfUpdateNow`) no processo `--server`. Não recebe nada da tela.
 /// Devolve o estado logo depois de aceitar (ou ignorar) o pedido.
 pub fn request_manual_update() -> MfUpdateState {
+    request_update(true)
+}
+
+/// Chamado pelo IPC (`Data::MfUpdateAutoNow`): a tela (modo "atualizar em silêncio", ao abrir)
+/// pede uma checagem como a automática: respeita conexão ativa (antes e depois do download) e,
+/// se houver, só marca a nova tentativa normal de 30 min no laço do serviço. Sem parâmetros.
+pub fn request_auto_update() -> MfUpdateState {
+    request_update(false)
+}
+
+fn request_update(manually: bool) -> MfUpdateState {
     if let Err(reason) = manual_update_allowed() {
         hbb_common::throttled_log!(
             REJECTED_LOG_INTERVAL,
@@ -206,13 +219,18 @@ pub fn request_manual_update() -> MfUpdateState {
         *last = Some(now);
     }
     log::info!(
-        "MF Suporte: atualização manual pedida pela tela (instalada {})",
+        "MF Suporte: atualização {} pedida pela tela (instalada {})",
+        if manually {
+            "manual"
+        } else {
+            "automática (ao abrir)"
+        },
         crate::common::mf_display_version()
     );
     set_state(MfUpdateState::Checking);
     let spawned = std::thread::Builder::new()
         .name("mf-manual-update".to_owned())
-        .spawn(run_manual_update);
+        .spawn(move || run_manual_update(manually));
     if let Err(err) = spawned {
         log::error!(
             "MF Suporte: não foi possível iniciar a atualização manual: {}",
@@ -224,13 +242,26 @@ pub fn request_manual_update() -> MfUpdateState {
     mf_update_state()
 }
 
-fn run_manual_update() {
+fn run_manual_update(manually: bool) {
     // Libera a trava (e marca erro se parou no meio) mesmo se algo abaixo entrar em pânico.
     let _guard = ManualRunGuard;
-    let result = check_update(true);
+    let result = if manually {
+        check_update(true)
+    } else {
+        // Como a automática: respeita conexão ativa, grava a última verificação e deixa a nova
+        // tentativa (30 min) para o laço do serviço.
+        let (result, retry) = super::run_check_and_record(false);
+        if let Some(delay) = retry {
+            super::request_retry_in(delay);
+        }
+        result
+    };
     match &result {
-        Ok(outcome) => log::info!("MF Suporte: atualização manual terminou: {:?}", outcome),
-        Err(err) => log::error!("MF Suporte: atualização manual falhou: {}", err),
+        Ok(outcome) => log::info!(
+            "MF Suporte: atualização pedida pela tela terminou: {:?}",
+            outcome
+        ),
+        Err(err) => log::error!("MF Suporte: atualização pedida pela tela falhou: {}", err),
     }
     let state = state_after_manual_run(&result);
     let launched = state == MfUpdateState::Installing;
@@ -284,9 +315,9 @@ pub fn gui_check_available_json() -> String {
 /// Tela: pede a atualização (`start = true`) ou consulta o estado, por IPC ao serviço.
 /// Se o serviço não responder, devolve `{"state": "unreachable"}` (esperado durante a
 /// instalação, quando o serviço é encerrado).
-pub fn gui_update_ipc_json(start: bool) -> String {
+pub fn gui_update_ipc_json(start: bool, auto: bool) -> String {
     // Thread própria: as funções de IPC criam um runtime tokio e não podem rodar dentro de outro.
-    let result = std::thread::spawn(move || crate::ipc::mf_update_ipc(start)).join();
+    let result = std::thread::spawn(move || crate::ipc::mf_update_ipc(start, auto)).join();
     match result {
         Ok(Ok(state)) => serde_json::to_string(&state)
             .unwrap_or_else(|_| r#"{"state":"unreachable"}"#.to_owned()),
@@ -325,6 +356,18 @@ mod tests {
         // Conteúdo extra mandado no IPC é recusado na desserialização (nunca vira parâmetro).
         assert!(serde_json::from_str::<Data>(
             r#"{"t":"MfUpdateNow","c":"https://example.com/MFSuporte-x86_64.exe"}"#
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn auto_update_ipc_message_carries_no_parameters() {
+        let value = serde_json::to_value(&Data::MfUpdateAutoNow).unwrap();
+        assert_eq!(value, serde_json::json!({"t": "MfUpdateAutoNow"}));
+        let parsed: Data = serde_json::from_str(r#"{"t":"MfUpdateAutoNow"}"#).unwrap();
+        assert!(matches!(parsed, Data::MfUpdateAutoNow));
+        assert!(serde_json::from_str::<Data>(
+            r#"{"t":"MfUpdateAutoNow","c":"https://example.com/MFSuporte-x86_64.exe"}"#
         )
         .is_err());
     }

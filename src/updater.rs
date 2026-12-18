@@ -2,11 +2,12 @@ mod artifact;
 mod download;
 #[cfg(target_os = "windows")]
 mod manual;
+mod schedule;
 
 #[cfg(target_os = "windows")]
 pub use manual::{
-    gui_check_available_json, gui_update_ipc_json, mf_update_state, request_manual_update,
-    MfUpdateState,
+    gui_check_available_json, gui_update_ipc_json, mf_update_state, request_auto_update,
+    request_manual_update, MfUpdateState,
 };
 
 use crate::common::do_check_software_update;
@@ -25,7 +26,7 @@ use std::{
     path::Path,
     sync::{
         atomic::{AtomicUsize, Ordering},
-        mpsc::{channel, Receiver, Sender},
+        mpsc::{channel, Receiver, RecvTimeoutError, Sender},
         Mutex,
     },
     time::{Duration, Instant},
@@ -105,6 +106,9 @@ pub(crate) enum UpdateOutcome {
     SkippedActiveConns,
     /// Instalador lançado (este processo deve ser encerrado por ele).
     Launched,
+    /// Modo "mostrar aviso": há versão nova assinada, só avisada (`mf-update-available`); quem
+    /// instala é o usuário, pelo diálogo da tela. Nunca acontece no pedido manual.
+    NotifiedAvailable,
 }
 
 /// MF Suporte: tempo que o instalador lançado tem para encerrar este processo. Dentro dele, um
@@ -152,25 +156,121 @@ fn record_launch(file_path: &Path) {
     }
 }
 
-/// Intervalo até a próxima checagem automática. Falha (rede ainda fora logo depois do boot,
-/// GitHub fora do ar) e conexão ativa tentam de novo em RETRY_INTERVAL, não em 24 h.
+/// Espera até uma nova tentativa fora da agenda, depois de uma checagem automática. `None` =
+/// nada pendente: a próxima checagem é a que a agenda marcar (`schedule`).
+/// Falha (rede ainda fora logo depois do boot, GitHub fora do ar) e conexão ativa tentam de novo
+/// em RETRY_INTERVAL, não só no próximo horário marcado.
 /// `launches`: lançamentos do instalador feitos por este processo (ver LAUNCH_COUNT).
-pub(crate) fn next_auto_check_interval(
+pub(crate) fn retry_delay_after(
     result: &ResultType<UpdateOutcome>,
     launches: usize,
-) -> Duration {
+) -> Option<Duration> {
     match result {
-        Ok(UpdateOutcome::NoUpdate) | Ok(UpdateOutcome::Disabled) => DUR_ONE_DAY,
+        Ok(UpdateOutcome::NoUpdate)
+        | Ok(UpdateOutcome::Disabled)
+        | Ok(UpdateOutcome::NotifiedAvailable) => None,
         // Lançado e ainda vivo = o instalador falhou. Tenta de novo mais cedo, mas não para
-        // sempre: depois de MAX_QUICK_RELAUNCHES lançamentos, volta a 1 vez por dia.
-        Ok(UpdateOutcome::Launched) if launches >= MAX_QUICK_RELAUNCHES => DUR_ONE_DAY,
+        // sempre: depois de MAX_QUICK_RELAUNCHES lançamentos, só 1 vez por dia.
+        Ok(UpdateOutcome::Launched) if launches >= MAX_QUICK_RELAUNCHES => Some(DUR_ONE_DAY),
         Ok(UpdateOutcome::Launched) | Ok(UpdateOutcome::SkippedActiveConns) | Err(_) => {
-            RETRY_INTERVAL
+            Some(RETRY_INTERVAL)
         }
     }
 }
 
-fn run_auto_check(manually: bool) -> Duration {
+/// A checagem chegou ao fim (achou ou não versão, instalou ou avisou)? Só então vale como
+/// "última verificação" para o catch-up; falha e conexão ativa não valem.
+pub(crate) fn counts_as_completed_check(result: &ResultType<UpdateOutcome>) -> bool {
+    matches!(
+        result,
+        Ok(UpdateOutcome::NoUpdate)
+            | Ok(UpdateOutcome::Disabled)
+            | Ok(UpdateOutcome::NotifiedAvailable)
+            | Ok(UpdateOutcome::Launched)
+    )
+}
+
+/// Grava o instante da última verificação concluída (lido de novo pelo catch-up).
+fn record_last_check() {
+    let now = chrono::Utc::now().timestamp();
+    config::Config::set_option(schedule::OPT_LAST_CHECK.to_owned(), now.to_string());
+}
+
+fn last_check_epoch() -> Option<i64> {
+    schedule::parse_epoch(&config::Config::get_option(schedule::OPT_LAST_CHECK))
+}
+
+fn last_check_local() -> Option<chrono::NaiveDateTime> {
+    last_check_epoch().and_then(schedule::local_from_epoch)
+}
+
+/// Proteção dos 7 dias: aviso de versão nova pendente há 7 dias ou mais (modo aviso).
+fn available_notice_overdue() -> bool {
+    schedule::notice_overdue(
+        &config::Config::get_option(schedule::OPT_AVAILABLE),
+        &config::Config::get_option(schedule::OPT_AVAILABLE_SINCE),
+        crate::common::MF_RELEASE,
+        chrono::Utc::now().timestamp(),
+    )
+}
+
+/// Apaga o aviso `mf-update-available` quando não vale mais (nada novo ou já atualizado).
+fn clear_available_notice() {
+    if !config::Config::get_option(schedule::OPT_AVAILABLE).is_empty() {
+        config::Config::set_option(schedule::OPT_AVAILABLE.to_owned(), String::new());
+    }
+    if !config::Config::get_option(schedule::OPT_AVAILABLE_SINCE).is_empty() {
+        config::Config::set_option(schedule::OPT_AVAILABLE_SINCE.to_owned(), String::new());
+    }
+}
+
+/// Uma versão assinada mais nova foi achada no modo "mostrar aviso": grava o número da release
+/// para a tela perguntar ao usuário.
+fn publish_available_notice(update_url: &str) {
+    let release = crate::common::release_id_from_update_url(update_url)
+        .and_then(|id| crate::common::mf_release_from_release_id(&id))
+        .map(|(_, n)| n);
+    match release {
+        Ok(n) => {
+            let since = schedule::notice_since_to_keep(
+                &config::Config::get_option(schedule::OPT_AVAILABLE),
+                &config::Config::get_option(schedule::OPT_AVAILABLE_SINCE),
+                crate::common::MF_RELEASE,
+                chrono::Utc::now().timestamp(),
+            );
+            config::Config::set_option(schedule::OPT_AVAILABLE_SINCE.to_owned(), since.to_string());
+            config::Config::set_option(schedule::OPT_AVAILABLE.to_owned(), n.to_string());
+            log::info!(
+                "MF Suporte: modo aviso: versão r{} disponível, aguardando o usuário na tela",
+                n
+            );
+        }
+        Err(e) => log::warn!(
+            "MF Suporte: não foi possível anotar o aviso de versão nova: {}",
+            e
+        ),
+    }
+}
+
+/// Nova tentativa pedida de fora do laço (ex.: a checagem pedida pela tela ao abrir achou
+/// conexão ativa): o laço do serviço adota o instante na próxima volta.
+static EXTERNAL_RETRY_AT: Mutex<Option<Instant>> = Mutex::new(None);
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn request_retry_in(delay: Duration) {
+    *EXTERNAL_RETRY_AT.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now() + delay);
+}
+
+/// Roda uma checagem automática e devolve a espera até a nova tentativa, se houver.
+fn run_auto_check(manually: bool) -> Option<Duration> {
+    run_check_and_record(manually).1
+}
+
+/// Uma checagem como a automática (mesmas travas), com log e registro da última verificação.
+/// Devolve o resultado e a espera até a nova tentativa, se houver.
+pub(crate) fn run_check_and_record(
+    manually: bool,
+) -> (ResultType<UpdateOutcome>, Option<Duration>) {
     let result = check_update(manually);
     match &result {
         Ok(outcome) => log::info!(
@@ -179,12 +279,29 @@ fn run_auto_check(manually: bool) -> Duration {
         ),
         Err(e) => log::error!("MF Suporte: erro ao verificar/instalar atualização: {}", e),
     }
-    let interval = next_auto_check_interval(&result, LAUNCH_COUNT.load(Ordering::SeqCst));
-    log::info!(
-        "MF Suporte: próxima checagem automática em {} min",
-        interval.as_secs() / 60
-    );
-    interval
+    if counts_as_completed_check(&result) {
+        record_last_check();
+    }
+    let retry = retry_delay_after(&result, LAUNCH_COUNT.load(Ordering::SeqCst));
+    match retry {
+        Some(d) => log::info!(
+            "MF Suporte: nova tentativa da checagem automática em {} min",
+            d.as_secs() / 60
+        ),
+        None => log_next_scheduled_check(),
+    }
+    (result, retry)
+}
+
+fn log_next_scheduled_check() {
+    let sched = schedule::Schedule::current();
+    match schedule::next_scheduled_occurrence(&sched, schedule::local_now()) {
+        Some(next) => log::info!(
+            "MF Suporte: próxima checagem agendada: {} (hora local)",
+            next.format("%d/%m/%Y %H:%M")
+        ),
+        None => log::info!("MF Suporte: sem checagem agendada por horário"),
+    }
 }
 
 /// Initial wait after startup before the first update check (30 seconds).
@@ -198,6 +315,9 @@ pub const MIN_INTERVAL: Duration = Duration::from_secs(60 * 10);
 
 /// Retry interval when an update check fails or a session is active (30 minutes).
 pub const RETRY_INTERVAL: Duration = Duration::from_secs(60 * 30);
+
+/// MF Suporte: de quanto em quanto o serviço acorda para ver se um horário marcado venceu.
+pub const SCHEDULE_TICK: Duration = Duration::from_secs(60);
 
 pub fn update_controlling_session_count(count: usize) {
     CONTROLLING_SESSION_COUNT.store(count, Ordering::SeqCst);
@@ -265,32 +385,91 @@ fn start_auto_update_check_(rx_msg: Receiver<UpdateMsg>) {
         INITIAL_CHECK_DELAY.as_secs()
     );
     std::thread::sleep(INITIAL_CHECK_DELAY);
-    // MF Suporte: antes, uma falha nesta primeira checagem (ex.: rede ainda fora logo depois do
-    // boot) deixava a próxima para 24 h depois. Agora segue next_auto_check_interval.
-    let mut check_interval = run_auto_check(false);
+    forget_stale_available_notice();
+    // MF Suporte: um instante (Instant) marca a nova tentativa depois de falha, conexão ativa ou
+    // instalador que falhou; sem ele, quem manda é a agenda (mf-update-*, ver schedule.rs).
+    let mut retry_at: Option<Instant> = None;
     let mut last_check_time = Instant::now();
+    // "Ao iniciar o Windows": a checagem de 30 s depois do início do serviço só acontece se essa
+    // opção estiver ligada. Falha nela segue retry_delay_after (30 min), não o próximo horário.
+    let boot_schedule = schedule::Schedule::current();
+    if boot_schedule.on_boot {
+        log::info!("MF Suporte: checagem ao iniciar o Windows");
+        retry_at = run_auto_check(false).map(|d| Instant::now() + d);
+        last_check_time = Instant::now();
+    } else {
+        log::info!("MF Suporte: checagem ao iniciar o Windows desligada nas configurações");
+        log_next_scheduled_check();
+    }
     loop {
-        let recv_res = rx_msg.recv_timeout(check_interval);
-        match &recv_res {
-            Ok(UpdateMsg::CheckUpdate) | Err(_) => {
-                if last_check_time.elapsed() < MIN_INTERVAL {
-                    // log::debug!("Update check skipped due to minimum interval.");
-                    continue;
-                }
-                // Don't check update if there are alive connections.
-                if !has_no_active_conns() {
-                    log::info!(
-                        "MF Suporte: checagem automática adiada: há conexão ativa (nova tentativa em {} min)",
-                        RETRY_INTERVAL.as_secs() / 60
-                    );
-                    check_interval = RETRY_INTERVAL;
-                    continue;
-                }
-                check_interval = run_auto_check(matches!(recv_res, Ok(UpdateMsg::CheckUpdate)));
-                last_check_time = Instant::now();
-            }
-            Ok(UpdateMsg::Exit) => break,
+        let (forced, msg_exit) = match rx_msg.recv_timeout(SCHEDULE_TICK) {
+            Ok(UpdateMsg::CheckUpdate) => (true, false),
+            Ok(UpdateMsg::Exit) | Err(RecvTimeoutError::Disconnected) => (false, true),
+            Err(RecvTimeoutError::Timeout) => (false, false),
+        };
+        if msg_exit {
+            break;
         }
+        // Nova tentativa pedida de fora (checagem da tela que achou conexão ativa).
+        if let Some(at) = EXTERNAL_RETRY_AT
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
+            retry_at = Some(retry_at.map_or(at, |r| r.min(at)));
+        }
+        // As opções são lidas de novo a cada volta: o que o usuário muda na tela vale em até 1 min.
+        let sched = schedule::Schedule::current();
+        let notice_overdue = available_notice_overdue();
+        // Proteções dos 7 dias: sem checagem concluída há 7 dias, ou aviso ignorado há 7 dias.
+        let protection_due = notice_overdue
+            || schedule::check_overdue(last_check_epoch(), chrono::Utc::now().timestamp());
+        let due = forced
+            || schedule::should_run_auto_check(
+                retry_at,
+                Instant::now(),
+                protection_due
+                    || schedule::scheduled_check_due(
+                        &sched,
+                        last_check_local(),
+                        schedule::local_now(),
+                    ),
+            );
+        if !due {
+            continue;
+        }
+        if last_check_time.elapsed() < MIN_INTERVAL {
+            // log::debug!("Update check skipped due to minimum interval.");
+            continue;
+        }
+        // Don't check update if there are alive connections. (No modo aviso nada é instalado,
+        // então a conexão ativa não atrapalha.)
+        // `forced` também: a checagem forçada instala (check_update(true)) e não pode derrubar sessão.
+        if (sched.mode == schedule::UpdateMode::Silent || notice_overdue || forced)
+            && !has_no_active_conns()
+        {
+            log::info!(
+                "MF Suporte: checagem automática adiada: há conexão ativa (nova tentativa em {} min)",
+                RETRY_INTERVAL.as_secs() / 60
+            );
+            retry_at = Some(Instant::now() + RETRY_INTERVAL);
+            continue;
+        }
+        if protection_due && retry_at.is_none() && !forced {
+            log::info!("MF Suporte: proteção dos 7 dias: checagem forçada");
+        }
+        log::info!("MF Suporte: checagem automática por agenda/nova tentativa");
+        retry_at = run_auto_check(forced).map(|d| Instant::now() + d);
+        last_check_time = Instant::now();
+    }
+}
+
+/// Ao subir o serviço: um aviso `mf-update-available` de uma release que já está instalada (ou
+/// inválido) é apagado, para a tela não perguntar de novo depois de atualizar.
+fn forget_stale_available_notice() {
+    let value = config::Config::get_option(schedule::OPT_AVAILABLE);
+    if !value.is_empty() && !schedule::available_is_pending(&value, crate::common::MF_RELEASE) {
+        clear_available_notice();
     }
 }
 
@@ -336,7 +515,17 @@ fn check_update(manually: bool) -> ResultType<UpdateOutcome> {
         log::info!("MF Suporte: atualização automática desligada; checagem ignorada");
         return Ok(UpdateOutcome::Disabled);
     }
-    if !manually && !has_no_active_conns() {
+    // MF Suporte: modo "mostrar aviso" (só a checagem automática): nada é baixado nem instalado
+    // pelo serviço; só se anota a versão nova para a tela perguntar ao usuário.
+    // Proteção dos 7 dias: aviso ignorado há 7 dias é instalado em silêncio.
+    let notify_mode =
+        !manually && schedule::Schedule::current().mode == schedule::UpdateMode::Notify;
+    let notice_overdue = notify_mode && available_notice_overdue();
+    if notice_overdue {
+        log::info!("MF Suporte: aviso de versão nova sem resposta há 7 dias: instalando em silêncio");
+    }
+    let notify_only = notify_mode && !notice_overdue;
+    if !notify_only && !manually && !has_no_active_conns() {
         log::info!("MF Suporte: checagem automática adiada: há conexão ativa");
         return Ok(UpdateOutcome::SkippedActiveConns);
     }
@@ -348,6 +537,7 @@ fn check_update(manually: bool) -> ResultType<UpdateOutcome> {
             "MF Suporte: sem atualização (nenhuma release assinada maior que r{})",
             crate::common::MF_RELEASE
         );
+        clear_available_notice();
         return Ok(UpdateOutcome::NoUpdate);
     }
     let update_format = current_update_format(update_msi);
@@ -370,6 +560,10 @@ fn check_update(manually: bool) -> ResultType<UpdateOutcome> {
         artifact.size,
         update_url
     );
+    if notify_only {
+        publish_available_notice(&update_url);
+        return Ok(UpdateOutcome::NotifiedAvailable);
+    }
     let Some(file_path) = get_update_download_file_from_url(download_url) else {
         bail!("Failed to get the file path from the URL: {}", download_url);
     };
@@ -821,46 +1015,64 @@ mod tests {
         // Antes, falhar na primeira checagem (ex.: rede fora logo depois do boot) empurrava a
         // próxima para 24 h.
         assert_eq!(
-            next_auto_check_interval(&Err(hbb_common::anyhow::anyhow!("rede")), 0),
-            RETRY_INTERVAL
+            retry_delay_after(&Err(hbb_common::anyhow::anyhow!("rede")), 0),
+            Some(RETRY_INTERVAL)
         );
         assert_eq!(
-            next_auto_check_interval(&Ok(UpdateOutcome::SkippedActiveConns), 0),
-            RETRY_INTERVAL
+            retry_delay_after(&Ok(UpdateOutcome::SkippedActiveConns), 0),
+            Some(RETRY_INTERVAL)
         );
+        // Checagem concluída: nada pendente, a próxima é a da agenda (não mais "24 h fixas").
+        assert_eq!(retry_delay_after(&Ok(UpdateOutcome::NoUpdate), 0), None);
+        assert_eq!(retry_delay_after(&Ok(UpdateOutcome::Disabled), 0), None);
         assert_eq!(
-            next_auto_check_interval(&Ok(UpdateOutcome::NoUpdate), 0),
-            DUR_ONE_DAY
-        );
-        assert_eq!(
-            next_auto_check_interval(&Ok(UpdateOutcome::Disabled), 0),
-            DUR_ONE_DAY
+            retry_delay_after(&Ok(UpdateOutcome::NotifiedAvailable), 0),
+            None
         );
         assert!(RETRY_INTERVAL >= MIN_INTERVAL);
         assert!(RETRY_INTERVAL > INSTALLER_GRACE);
+        assert!(SCHEDULE_TICK <= Duration::from_secs(60));
     }
 
     #[test]
     fn failing_installer_is_not_relaunched_every_30_minutes_forever() {
         // 1º lançamento e o serviço continua vivo: tenta de novo cedo.
         assert_eq!(
-            next_auto_check_interval(&Ok(UpdateOutcome::Launched), 1),
-            RETRY_INTERVAL
+            retry_delay_after(&Ok(UpdateOutcome::Launched), 1),
+            Some(RETRY_INTERVAL)
         );
-        // A partir do 2º sem reiniciar: volta a 1 vez por dia.
+        // A partir do 2º sem reiniciar: só 1 vez por dia.
         assert_eq!(
-            next_auto_check_interval(&Ok(UpdateOutcome::Launched), MAX_QUICK_RELAUNCHES),
-            DUR_ONE_DAY
+            retry_delay_after(&Ok(UpdateOutcome::Launched), MAX_QUICK_RELAUNCHES),
+            Some(DUR_ONE_DAY)
         );
         assert_eq!(
-            next_auto_check_interval(&Ok(UpdateOutcome::Launched), 7),
-            DUR_ONE_DAY
+            retry_delay_after(&Ok(UpdateOutcome::Launched), 7),
+            Some(DUR_ONE_DAY)
         );
         // O contador não afeta falha de rede nem conexão ativa.
         assert_eq!(
-            next_auto_check_interval(&Err(hbb_common::anyhow::anyhow!("rede")), 7),
-            RETRY_INTERVAL
+            retry_delay_after(&Err(hbb_common::anyhow::anyhow!("rede")), 7),
+            Some(RETRY_INTERVAL)
         );
+    }
+
+    #[test]
+    fn only_finished_checks_count_as_last_check() {
+        // Falha de rede e conexão ativa não "gastam" o horário marcado: a nova tentativa vem
+        // da espera de 30 min.
+        assert!(!counts_as_completed_check(&Err(
+            hbb_common::anyhow::anyhow!("rede")
+        )));
+        assert!(!counts_as_completed_check(&Ok(
+            UpdateOutcome::SkippedActiveConns
+        )));
+        assert!(counts_as_completed_check(&Ok(UpdateOutcome::NoUpdate)));
+        assert!(counts_as_completed_check(&Ok(UpdateOutcome::Disabled)));
+        assert!(counts_as_completed_check(&Ok(
+            UpdateOutcome::NotifiedAvailable
+        )));
+        assert!(counts_as_completed_check(&Ok(UpdateOutcome::Launched)));
     }
 
     #[test]

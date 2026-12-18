@@ -425,6 +425,8 @@ class _GeneralState extends State<_General> {
           if (!isWeb) record(context),
           if (!isWeb) WaylandCard(),
           other(),
+          // MF Suporte: quando e como o programa se atualiza (qualquer usuário pode mudar).
+          if (mfUpdateSupported()) updates(),
           if (!bind.isIncomingOnly()) keyboardShortcuts(),
         ]),
       ],
@@ -527,7 +529,8 @@ class _GeneralState extends State<_General> {
   Widget other() {
     final incomingOnly = bind.isIncomingOnly();
     final outgoingOnly = bind.isOutgoingOnly();
-    final showAutoUpdate = (isWindows && bind.mainIsInstalled()) ||
+    // MF Suporte: no Windows o cartão "Atualizações" substitui esta caixa (a opção é forçada).
+    final showAutoUpdate =
     (isMacOS && bind.mainIsInstalled() && bind.mainIsInstalledDaemon(prompt: false) && !bind.isCustomClient());
     final children = <Widget>[
       if (!isWeb && isWindows && !incomingOnly)
@@ -724,6 +727,144 @@ class _GeneralState extends State<_General> {
       ));
     }
     return _Card(title: 'Other', children: children);
+  }
+
+  // MF Suporte: cartão "Atualizações". As opções mf-update-* são lidas pelo serviço
+  // (src/updater/schedule.rs). Nunca deixa desmarcar o último gatilho.
+  Widget updates() {
+    int markedCount() => [
+          mfUpdateOnBoot(),
+          mfUpdateOnOpen(),
+          mfUpdateDaily(),
+          mfUpdateWeekly(),
+        ].where((e) => e).length;
+
+    Widget trigger(String label, String key, bool Function() getter) {
+      return _OptionCheckBox(
+        context,
+        label,
+        key,
+        optGetter: getter,
+        optSetter: (k, v) async {
+          if (!v && markedCount() <= 1) {
+            showToast(translate('mf-update-keep-one-tip'));
+            return;
+          }
+          await bind.mainSetOption(key: k, value: v ? 'Y' : 'N');
+          if (mounted) setState(() {});
+        },
+      );
+    }
+
+    List<int> parseTime(String v) {
+      final m = RegExp(r'^(\d{1,2}):(\d{2})$').firstMatch(v.trim());
+      if (m != null) {
+        final h = int.parse(m.group(1)!);
+        final mi = int.parse(m.group(2)!);
+        if (h < 24 && mi < 60) return [h, mi];
+      }
+      return [12, 0];
+    }
+
+    String two(int n) => n.toString().padLeft(2, '0');
+
+    // "às  HH : MM", só habilitado se o gatilho estiver marcado.
+    Widget timeRow(String key, bool enabled, {Widget? lead}) {
+      final t = parseTime(bind.mainGetOptionSync(key: key));
+      final hours = List.generate(24, (i) => two(i));
+      final minutes = ({for (var m = 0; m < 60; m += 5) m, t[1]}.toList()
+            ..sort())
+          .map(two)
+          .toList();
+      Widget box(List<String> items, String current, Function(String) onSel,
+          double width) {
+        return SizedBox(
+          width: width,
+          child: ComboBox(
+            keys: items,
+            values: items,
+            initialKey: current,
+            enabled: enabled,
+            onChanged: (k) => onSel(k),
+          ),
+        );
+      }
+
+      saveTime(int h, int m) async {
+        await bind.mainSetOption(key: key, value: '${two(h)}:${two(m)}');
+        if (mounted) setState(() {});
+      }
+
+      return Wrap(
+        crossAxisAlignment: WrapCrossAlignment.center,
+        spacing: 8,
+        runSpacing: 4,
+        children: [
+          if (lead != null) lead,
+          Text(translate('mf-update-at'),
+              style: TextStyle(color: disabledTextColor(context, enabled))),
+          box(hours, two(t[0]), (k) => saveTime(int.parse(k), t[1]), 84),
+          const Text(':'),
+          box(minutes, two(t[1]), (k) => saveTime(t[0], int.parse(k)), 84),
+        ],
+      ).marginOnly(left: _kContentHSubMargin);
+    }
+
+    final daily = mfUpdateDaily();
+    final weekly = mfUpdateWeekly();
+    final weekDay = bind.mainGetOptionSync(key: kMfUpdWeeklyDay);
+    final dayKeys = List.generate(7, (i) => i.toString());
+    final dayValues = dayKeys.map((k) => translate('mf-update-day-$k')).toList();
+    final notify = mfUpdateNotifyMode();
+    setMode(String v) async {
+      await bind.mainSetOption(key: kMfUpdMode, value: v);
+      if (mounted) setState(() {});
+    }
+
+    return _Card(title: 'mf-update-card-title', children: [
+      Text(translate('mf-update-card-tip'),
+              style: Theme.of(context).textTheme.bodySmall)
+          .marginOnly(left: _kContentHMargin),
+      trigger('mf-update-on-boot-label', kMfUpdOnBoot, mfUpdateOnBoot),
+      trigger('mf-update-on-open-label', kMfUpdOnOpen, mfUpdateOnOpen),
+      trigger('mf-update-daily-label', kMfUpdDaily, mfUpdateDaily),
+      timeRow(kMfUpdDailyTime, daily),
+      trigger('mf-update-weekly-label', kMfUpdWeekly, mfUpdateWeekly),
+      timeRow(
+        kMfUpdWeeklyTime,
+        weekly,
+        lead: SizedBox(
+          width: 150,
+          child: ComboBox(
+            keys: dayKeys,
+            values: dayValues,
+            initialKey: dayKeys.contains(weekDay) ? weekDay : '1',
+            enabled: weekly,
+            onChanged: (k) async {
+              await bind.mainSetOption(key: kMfUpdWeeklyDay, value: k);
+              if (mounted) setState(() {});
+            },
+          ),
+        ),
+      ),
+      Text('${translate('mf-update-mode-label')}:')
+          .marginOnly(left: _kContentHMargin, top: 8),
+      _Radio<String>(context,
+          value: 'silent',
+          groupValue: notify ? 'notify' : 'silent',
+          label: 'mf-update-mode-silent',
+          onChanged: setMode),
+      _Radio<String>(context,
+          value: 'notify',
+          groupValue: notify ? 'notify' : 'silent',
+          label: 'mf-update-mode-notify',
+          onChanged: setMode),
+      if (notify)
+        Text(translate('mf-update-notify-7days-tip'),
+                style: Theme.of(context).textTheme.bodySmall)
+            .marginOnly(left: _kContentHMargin),
+      _Button('mf-update-now', () => mfCheckUpdateManual()),
+    ]);
   }
 
   Widget wallpaper() {

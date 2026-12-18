@@ -87,7 +87,52 @@ Future<void> mfCheckUpdateManual() async {
   }
 }
 
-/// Ao abrir a janela principal: verifica em segundo plano e só pergunta se houver versão nova.
+// Opções do cartão "Atualizações" (Configurações -> Geral). O serviço lê as mesmas chaves
+// (src/updater/schedule.rs); aqui só se leem e gravam pelo caminho normal das opções.
+const String kMfUpdOnBoot = 'mf-update-on-boot';
+const String kMfUpdOnOpen = 'mf-update-on-open';
+const String kMfUpdDaily = 'mf-update-daily';
+const String kMfUpdDailyTime = 'mf-update-daily-time';
+const String kMfUpdWeekly = 'mf-update-weekly';
+const String kMfUpdWeeklyDay = 'mf-update-weekly-day';
+const String kMfUpdWeeklyTime = 'mf-update-weekly-time';
+const String kMfUpdMode = 'mf-update-mode';
+const String kMfUpdAvailable = 'mf-update-available';
+
+/// "Y" liga, "N" desliga; vazio ou outro valor = padrão.
+bool mfUpdateFlag(String key, bool defaultValue) {
+  final v = bind.mainGetOptionSync(key: key);
+  if (v == 'Y') return true;
+  if (v == 'N') return false;
+  return defaultValue;
+}
+
+/// Padrão de fábrica: ao iniciar e ao abrir ligados; diário e semanal desligados.
+bool mfUpdateOnBoot() => mfUpdateFlag(kMfUpdOnBoot, true);
+bool mfUpdateDaily() => mfUpdateFlag(kMfUpdDaily, false);
+bool mfUpdateWeekly() => mfUpdateFlag(kMfUpdWeekly, false);
+
+/// "Ao abrir o aplicativo" vale como ligado se tudo estiver desligado (igual ao serviço).
+bool mfUpdateOnOpen() =>
+    mfUpdateFlag(kMfUpdOnOpen, true) ||
+    !(mfUpdateOnBoot() || mfUpdateDaily() || mfUpdateWeekly());
+
+/// Modo padrão: atualizar em silêncio. Só "notify" mostra aviso.
+bool mfUpdateNotifyMode() => bind.mainGetOptionSync(key: kMfUpdMode) == 'notify';
+
+/// Versão para a qual o usuário já disse "Agora não" nesta execução da tela.
+String _mfDismissedVersion = '';
+
+/// Valor de `mf-update-available` no momento do "Agora não" (o vigia não consulta enquanto
+/// ele não mudar).
+String _mfDismissedAvailable = '';
+
+/// Voltas do vigia sem consultar a rede depois de uma consulta que não gerou pergunta.
+int _mfWatcherSkip = 0;
+
+/// Ao abrir a janela principal: verifica em segundo plano (se "Ao abrir o aplicativo" estiver
+/// ligado) e, a cada minuto, vigia o aviso gravado pelo serviço (modo "mostrar aviso").
+/// Versão nova: modo aviso pergunta; modo silencioso manda o serviço instalar sem perguntar.
 /// "Agora não" não fica gravado: pergunta de novo na próxima vez que a janela for aberta.
 void mfCheckUpdateOnOpen() {
   if (_mfOpenCheckStarted || !mfUpdateSupported()) {
@@ -95,18 +140,64 @@ void mfCheckUpdateOnOpen() {
   }
   _mfOpenCheckStarted = true;
   Timer(const Duration(seconds: 5), () async {
-    if (_mfUpdateBusy) {
-      return;
-    }
-    final result = await _mfGetJson('mf-update-check');
-    if (_mfUpdateBusy) {
-      return;
-    }
-    if (result['status'] == 'available' && result['version'] is String) {
-      _mfUpdateBusy = true;
-      _mfAskUpdate(result['version'] as String);
+    if (mfUpdateOnOpen() ||
+        (mfUpdateNotifyMode() &&
+            bind.mainGetOptionSync(key: kMfUpdAvailable).isNotEmpty)) {
+      await _mfAutoCheck();
     }
   });
+  Timer.periodic(const Duration(minutes: 1), (_) async {
+    if (_mfWatcherSkip > 0) {
+      _mfWatcherSkip--;
+      return;
+    }
+    final pending = bind.mainGetOptionSync(key: kMfUpdAvailable);
+    // Já dispensado ("Agora não") com este mesmo aviso: não consulta o GitHub de novo até o
+    // serviço gravar outro valor.
+    if (mfUpdateNotifyMode() &&
+        pending.isNotEmpty &&
+        pending != _mfDismissedAvailable) {
+      await _mfAutoCheck(fromWatcher: true);
+    }
+  });
+}
+
+Future<void> _mfAutoCheck({bool fromWatcher = false}) async {
+  if (_mfUpdateBusy) {
+    return;
+  }
+  final result = await _mfGetJson('mf-update-check');
+  if (_mfUpdateBusy) {
+    return;
+  }
+  final available =
+      result['status'] == 'available' && result['version'] is String;
+  if (available) {
+    final version = result['version'] as String;
+    if (mfUpdateNotifyMode()) {
+      if (_mfDismissedVersion == version) {
+        if (fromWatcher) {
+          _mfWatcherSkip = 30;
+        }
+        return;
+      }
+      _mfUpdateBusy = true;
+      _mfAskUpdate(version);
+      return;
+    }
+    if (!fromWatcher) {
+      // Modo silencioso: sem pergunta. O serviço baixa e instala sozinho; o programa fecha e
+      // abre de novo ao terminar (mesmo caminho do botão do Sobre, sem a janela de andamento).
+      // 'mf-update-auto-start' (não 'mf-update-start'): o serviço checa como a automática e
+      // NÃO instala com conexão ativa; nesse caso tenta de novo em 30 min.
+      await _mfGetJson('mf-update-auto-start');
+    }
+    return;
+  }
+  // Nada a perguntar: não consulta a rede de novo a cada minuto por causa do mesmo aviso.
+  if (fromWatcher) {
+    _mfWatcherSkip = 30;
+  }
 }
 
 /// "Nova versão X disponível. Deseja atualizar agora?" [Sim] [Agora não].
@@ -135,12 +226,19 @@ void _mfAskUpdate(String version) {
     clickMaskDismiss: true,
   )
       .then((_) {
+    // Respondido (Sim ou Agora não): o vigia não pergunta de novo pela mesma versão, nem se a
+    // atualização aceita falhar ou o usuário fechar o andamento (senão volta a cada minuto).
+    // Continua valendo o botão "Buscar e atualizar agora" e a proteção dos 7 dias do serviço.
+    _mfDismissedVersion = version;
+    _mfDismissedAvailable = bind.mainGetOptionSync(key: kMfUpdAvailable);
     if (accepted) {
       _mfRunUpdate();
     } else {
       _mfUpdateBusy = false;
     }
   }).catchError((_) {
+    _mfDismissedVersion = version;
+    _mfDismissedAvailable = bind.mainGetOptionSync(key: kMfUpdAvailable);
     _mfUpdateBusy = false;
   });
 }
