@@ -119,6 +119,8 @@ pub(crate) fn state_after_manual_run(
 
 fn manual_update_allowed() -> Result<(), &'static str> {
     if !crate::is_server() {
+        // A tela (flutter/lib/desktop/widgets/mf_update.dart) compara este texto para avisar
+        // que o serviço não está rodando: mudar lá também.
         return Err("este processo não é o serviço");
     }
     if !crate::platform::is_installed() {

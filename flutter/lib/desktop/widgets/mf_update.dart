@@ -10,10 +10,13 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
+import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
+import 'package:flutter_hbb/utils/multi_window_manager.dart';
 
 const String _kTagChecking = 'mf-update-checking';
 const String _kTagAsk = 'mf-update-ask';
+const String _kTagService = 'mf-update-service';
 const String _kTagProgress = 'mf-update-progress';
 const String _kTagResult = 'mf-update-result';
 
@@ -45,6 +48,11 @@ Future<void> mfCheckUpdateManual() async {
     return;
   }
   _mfUpdateBusy = true;
+  // Serviço parado: avisa antes de buscar na rede (sem ele não há quem instale).
+  if (_mfServiceStopped()) {
+    _mfAskStartService();
+    return;
+  }
   var keepBusy = false;
   try {
     var canceled = false;
@@ -294,9 +302,65 @@ void _mfShowResult(String text) {
 String _mfMegabytes(num bytes) =>
     (bytes / (1024 * 1024)).toStringAsFixed(1).replaceAll('.', ',');
 
+/// O usuário parou o serviço ("Parar serviço" grava stop-service=Y e remove o serviço do
+/// Windows). Sem ele não há quem instale a atualização (nem quem receba acessos): o pedido
+/// cairia no IPC desta própria janela, que recusa, e o usuário só veria "Tente mais tarde".
+bool _mfServiceStopped() => mainGetBoolOptionSync(kOptionStopService);
+
+/// "O serviço está parado... Iniciar o serviço agora?" [Agora não] [Iniciar serviço].
+/// Espera `_mfUpdateBusy` já ligado; desliga ao fechar.
+void _mfAskStartService() {
+  var accepted = false;
+  gFFI.dialogManager
+      .show<void>(
+    (setState, close, context) => CustomAlertDialog(
+      title: Text(translate('Status')),
+      content: Text(translate('mf-update-service-stopped-tip')),
+      actions: [
+        dialogButton('mf-update-not-now', onPressed: close, isOutline: true),
+        dialogButton('Start service', onPressed: () {
+          accepted = true;
+          close();
+        }),
+      ],
+      onSubmit: () {
+        accepted = true;
+        close();
+      },
+      onCancel: close,
+    ),
+    tag: _kTagService,
+    clickMaskDismiss: true,
+  )
+      .then((_) async {
+    try {
+      if (accepted) {
+        // Mesmo efeito do link "Iniciar serviço" da tela inicial, mas esperando o resultado
+        // (start_service não espera). O Rust instala o serviço com UAC (install_service em
+        // src/platform/windows.rs) e, se der certo, termina este processo (exit(0)) e reabre
+        // a janela: este await nunca volta. Se voltar, não deu certo (UAC recusado, falha do
+        // script ou outra instalação em andamento). Não ler stop-service aqui: o cache de
+        // opções da tela atrasa até 1 s e mostraria o valor do meio da instalação.
+        await rustDeskWinManager.closeAllSubWindows();
+        await mainSetBoolOption(kOptionStopService, false);
+        _mfShowResult(translate('mf-update-service-not-started-tip'));
+      }
+    } finally {
+      // Só depois do UAC: um segundo clique com o pedido do Windows aberto não reabre isto.
+      _mfUpdateBusy = false;
+    }
+  }).catchError((_) {
+    _mfUpdateBusy = false;
+  });
+}
+
 /// Pede a atualização ao serviço e mostra o progresso até o instalador fechar o programa.
 /// Espera `_mfUpdateBusy` já ligado.
 Future<void> _mfRunUpdate() async {
+  if (_mfServiceStopped()) {
+    _mfAskStartService();
+    return;
+  }
   // Quantas consultas seguidas sem resposta do serviço antes de desistir (fora da instalação).
   const maxUnreachable = 5;
   // Depois de "Instalando", o serviço e esta janela são encerrados pelo instalador e a janela
@@ -410,7 +474,13 @@ Future<void> _mfRunUpdate() async {
       finish(translate('mf-update-latest-{$version}-tip'));
       return;
     } else if (state == 'failed') {
-      finish(translate('mf-update-failed-tip'));
+      // Quem respondeu foi esta própria janela (o serviço não está rodando, mesmo sem
+      // stop-service=Y): o texto vem de manual_update_allowed() em src/updater/manual.rs.
+      if (result['detail'] == 'este processo não é o serviço') {
+        finish(translate('mf-update-service-unreachable-tip'));
+      } else {
+        finish(translate('mf-update-failed-tip'));
+      }
       return;
     } else if (state == 'idle') {
       // Serviço reiniciado sem ter instalado (ou respondeu antes de começar).
@@ -429,7 +499,7 @@ Future<void> _mfRunUpdate() async {
       } else {
         unreachable++;
         if (unreachable >= maxUnreachable) {
-          finish(translate('mf-update-failed-tip'));
+          finish(translate('mf-update-service-unreachable-tip'));
           return;
         }
       }
