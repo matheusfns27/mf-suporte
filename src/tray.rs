@@ -64,16 +64,12 @@ fn make_tray() -> hbb_common::ResultType<()> {
     let mut event_loop = EventLoopBuilder::new().build();
 
     let tray_menu = Menu::new();
-    let hide_stop_service = crate::ui_interface::get_builtin_option(
-        keys::OPTION_HIDE_STOP_SERVICE,
-    ) == "Y";
-    // The tray icon is only shown when the service is running, so we don't need to check
-    // the `stop-service` option here.
-    let quit_i = if !hide_stop_service {
-        Some(MenuItem::new(translate("Stop service".to_owned()), true, None))
-    } else {
-        None
-    };
+    // MF Suporte (r12): a bandeja nunca oferece "Parar serviço". Um clique ali, sem
+    // confirmação, removia o serviço do Windows e deixava o computador offline para o
+    // suporte e sem atualizações. Parar o serviço continua possível nas Configurações,
+    // com confirmação. (A opção hide-stop-service não é usada porque esconderia também
+    // o botão das Configurações.)
+    let quit_i: Option<MenuItem> = None;
     let open_i = MenuItem::new(translate("Open".to_owned()), true, None);
     if let Some(quit_i) = &quit_i {
         tray_menu.append_items(&[&open_i, quit_i]).ok();

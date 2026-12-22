@@ -514,8 +514,19 @@ class _GeneralState extends State<_General> {
       return _Card(title: 'Service', children: [
         _Button(serviceStop.value ? 'Start' : 'Stop', () {
           () async {
+            // MF Suporte (r12): parar pede confirmação; iniciar continua direto.
+            // A intenção é lida antes do diálogo: se o estado mudar com ele aberto,
+            // "Parar serviço" nunca vira "Iniciar".
+            final start = serviceStop.value;
+            if (!start && !await _mfConfirmStopService()) {
+              return;
+            }
+            // Parou por outro caminho com o diálogo aberto: nada a fazer (evita UAC à toa).
+            if (!start && serviceStop.value) {
+              return;
+            }
             serviceBtnEnabled.value = false;
-            await start_service(serviceStop.value);
+            await start_service(start);
             // enable the button after 1 second
             Future.delayed(const Duration(seconds: 1), () {
               serviceBtnEnabled.value = true;
@@ -3658,3 +3669,28 @@ void changeSocks5Proxy() async {
 }
 
 //#endregion
+
+/// MF Suporte (r12): "Este computador vai ficar inacessível... Parar mesmo?"
+/// [Cancelar] [Parar serviço]. Devolve true só se o usuário confirmar.
+/// Só o botão "Parar serviço" confirma; Esc, Cancelar e clicar fora cancelam. Sem
+/// onSubmit de propósito: um Enter duplo no botão "Parar" não pode remover o serviço.
+Future<bool> _mfConfirmStopService() async {
+  var confirmed = false;
+  await gFFI.dialogManager.show<void>(
+    (setState, close, context) => CustomAlertDialog(
+      title: Text(translate('Stop service')),
+      content: Text(translate('mf-stop-service-confirm-tip')),
+      actions: [
+        dialogButton('Cancel', onPressed: close, isOutline: true),
+        dialogButton('Stop service', onPressed: () {
+          confirmed = true;
+          close();
+        }),
+      ],
+      onCancel: close,
+    ),
+    tag: 'mf-stop-service-confirm',
+    clickMaskDismiss: true,
+  );
+  return confirmed;
+}
