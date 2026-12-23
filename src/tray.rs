@@ -71,6 +71,14 @@ fn make_tray() -> hbb_common::ResultType<()> {
     // o botão das Configurações.)
     let quit_i: Option<MenuItem> = None;
     let open_i = MenuItem::new(translate("Open".to_owned()), true, None);
+    // MF Suporte (r13): "Fechar" desliga o acesso remoto a este computador, esconde a janela principal e encerra a
+    // bandeja. O serviço continua rodando só para as atualizações. O acesso volta quando a bandeja abre de novo:
+    // ao abrir o programa ou no próximo logon.
+    #[cfg(windows)]
+    let close_i = MenuItem::new(translate("Close".to_owned()), true, None);
+    #[cfg(windows)]
+    tray_menu.append_items(&[&open_i, &close_i]).ok();
+    #[cfg(not(windows))]
     if let Some(quit_i) = &quit_i {
         tray_menu.append_items(&[&open_i, quit_i]).ok();
     } else {
@@ -98,6 +106,13 @@ fn make_tray() -> hbb_common::ResultType<()> {
     let tray_channel = TrayEvent::receiver();
     #[cfg(windows)]
     let (ipc_sender, ipc_receiver) = std::sync::mpsc::channel::<Data>();
+    // "Fechar": pedido da bandeja para a thread do acesso, e a resposta dela (`true` = acesso desligado).
+    #[cfg(windows)]
+    let (close_request, close_requests) = std::sync::mpsc::channel::<()>();
+    #[cfg(windows)]
+    let (close_sender, close_receiver) = std::sync::mpsc::channel::<bool>();
+    #[cfg(windows)]
+    let mut close_asking = false;
 
     let open_func = move || {
         if cfg!(not(feature = "flutter")) {
@@ -128,6 +143,10 @@ fn make_tray() -> hbb_common::ResultType<()> {
     #[cfg(windows)]
     std::thread::spawn(move || {
         start_query_session_count(ipc_sender.clone());
+    });
+    #[cfg(windows)]
+    std::thread::spawn(move || {
+        mf_access_thread(close_requests, close_sender);
     });
     #[cfg(windows)]
     let mut last_click = std::time::Instant::now();
@@ -184,6 +203,10 @@ fn make_tray() -> hbb_common::ResultType<()> {
         }
 
         if let Ok(event) = menu_channel.try_recv() {
+            #[cfg(windows)]
+            if event.id == close_i.id() && !close_asking {
+                close_asking = close_request.send(()).is_ok();
+            }
             if let Some(quit_i) = &quit_i {
                 if event.id == quit_i.id() {
                     /* failed in windows, seems no permission to check system process
@@ -243,6 +266,20 @@ fn make_tray() -> hbb_common::ResultType<()> {
         }
 
         #[cfg(windows)]
+        if let Ok(closed) = close_receiver.try_recv() {
+            close_asking = false;
+            if closed {
+                crate::platform::windows::mf_close_main_window();
+                // Some antes de sair: o processo termina sem passar pelo destrutor, e sobraria um ícone fantasma.
+                if let Some(tray) = _tray_icon.lock().unwrap().as_mut() {
+                    tray.set_visible(false).ok();
+                }
+                *control_flow = ControlFlow::Exit;
+                return;
+            }
+        }
+
+        #[cfg(windows)]
         if let Ok(data) = ipc_receiver.try_recv() {
             match data {
                 Data::ControlledSessionCount(count) => {
@@ -256,6 +293,49 @@ fn make_tray() -> hbb_common::ResultType<()> {
             }
         }
     });
+}
+
+/// MF Suporte: bandeja aberta = acesso ligado. Religa o acesso ao iniciar (insiste até o serviço responder, porque
+/// no logon ele pode ainda estar subindo) e depois atende o "Fechar". Uma thread só: um "religar" atrasado nunca
+/// passa por cima de um "Fechar". Também é aqui que as caixas de mensagem esperam, sem travar a bandeja.
+#[cfg(windows)]
+fn mf_access_thread(
+    requests: std::sync::mpsc::Receiver<()>,
+    result: std::sync::mpsc::Sender<bool>,
+) {
+    use crate::platform::windows::{mf_alert, mf_confirm};
+    use std::sync::mpsc::RecvTimeoutError;
+
+    let mut reopened = false;
+    loop {
+        if !reopened {
+            match crate::ipc::mf_set_access_closed(false) {
+                Ok(()) => reopened = true,
+                Err(err) => log::debug!("MF Suporte: serviço ainda não religou o acesso: {err}"),
+            }
+        }
+        let wait = Duration::from_secs(if reopened { 3600 } else { 1 });
+        match requests.recv_timeout(wait) {
+            Ok(()) => {}
+            Err(RecvTimeoutError::Timeout) => continue,
+            Err(RecvTimeoutError::Disconnected) => return,
+        }
+        let mut closed = false;
+        if mf_confirm(&translate("mf-tray-close-confirm-tip".to_owned())) {
+            match crate::ipc::mf_set_access_closed(true) {
+                Ok(()) => closed = true,
+                Err(err) => {
+                    log::error!("MF Suporte: não desligou o acesso: {err}");
+                    // Pode ter desligado sem a resposta chegar: volta ao estado que a bandeja aberta indica.
+                    reopened = false;
+                    mf_alert(&translate("mf-tray-close-failed-tip".to_owned()));
+                }
+            }
+        }
+        if result.send(closed).is_err() || closed {
+            return;
+        }
+    }
 }
 
 #[cfg(windows)]

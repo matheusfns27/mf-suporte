@@ -40,6 +40,8 @@ pub(super) fn start_listening() -> ResultType<()> {
                                 "enable-lan-discovery",
                                 &Config::get_option("enable-lan-discovery"),
                             )
+                            // MF Suporte: com o acesso desligado, não entrega ID, nome nem usuário na rede local.
+                            && !crate::common::mf_access_off()
                         {
                             let id = Config::get_id();
                             if p.id == id {

@@ -1142,7 +1142,13 @@ impl Connection<'_> {
                 Ok(conns) = hbbs_rx.recv() => {
                     if conns.contains(&id) {
                         manual_disconnect = true;
-                        conn.send_close_reason_no_retry("Closed manually by web console").await;
+                        // MF Suporte: o mesmo sinal encerra as conexões quando o acesso é desligado na bandeja.
+                        let reason = if crate::common::mf_access_closed() {
+                            ""
+                        } else {
+                            "Closed manually by web console"
+                        };
+                        conn.send_close_reason_no_retry(reason).await;
                         conn.on_close("web console", true).await;
                         break;
                     }
@@ -1251,6 +1257,12 @@ impl Connection<'_> {
                     }
                 }
                 _ = second_timer.tick() => {
+                    // MF Suporte: conexão que entrou no instante em que o acesso foi desligado.
+                    if crate::common::mf_access_closed() {
+                        conn.send_close_reason_no_retry("").await;
+                        conn.on_close("remote access closed", true).await;
+                        break;
+                    }
                     #[cfg(windows)]
                     conn.portable_check();
                     #[cfg(windows)]
@@ -1477,6 +1489,9 @@ impl Connection<'_> {
                     _ = self.timer.tick() => {
                         if last_recv_time.elapsed() >= H1 {
                             bail!("Timeout");
+                        }
+                        if crate::common::mf_access_closed() {
+                            bail!("Remote access closed");
                         }
                     }
                     Ok(conns) = hbbs_rx.recv() => {
@@ -3024,7 +3039,11 @@ impl Connection<'_> {
             });
             #[cfg(all(windows, feature = "flutter"))]
             std::thread::spawn(move || {
-                if crate::is_server() && !crate::check_process("--tray", false) {
+                // MF Suporte: a bandeja religa o acesso; uma conexão que caiu no "Fechar" não pode reabri-la.
+                if crate::is_server()
+                    && !crate::common::mf_access_closed()
+                    && !crate::check_process("--tray", false)
+                {
                     crate::platform::run_as_user(vec!["--tray"]).ok();
                 }
             });

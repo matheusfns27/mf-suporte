@@ -2564,6 +2564,21 @@ pub const MF_ACEITA_POLITICAS_DO_PAINEL: bool = false;
 // Chave PÚBLICA do servidor (a privada fica só na VPS). Trocar aqui se o servidor for recriado.
 pub const MF_PUB_KEY: &str = "oiKjFaNUc70z7hZSIr2EInKbrZaw2V4l884iKjMY3V8=";
 
+// "Fechar" da bandeja: acesso remoto desligado, com o serviço rodando (atualizações continuam). Gravado só pelo
+// serviço (ipc::Data::MfAccessClosed); fica valendo depois de reiniciar o serviço, até a bandeja abrir de novo.
+pub const MF_OPTION_ACCESS_CLOSED: &str = "mf-access-closed";
+
+/// Este computador não deve aceitar conexões nem se anunciar: serviço parado ou "Fechar" na bandeja.
+pub fn mf_access_off() -> bool {
+    config::option2bool("stop-service", &Config::get_option("stop-service")) || mf_access_closed()
+}
+
+/// Só vale no processo do serviço. A tela guarda uma cópia das opções na conta do usuário, e uma versão portátil
+/// aberta depois (que não tem bandeja para religar o acesso) não pode ficar presa a essa cópia.
+pub fn mf_access_closed() -> bool {
+    is_server() && Config::get_option(MF_OPTION_ACCESS_CLOSED) == "Y"
+}
+
 // Atualização automática do MF Suporte (ver ferramentas/LEIA-ME-atualizacao.md).
 // Número da release deste executável: a tag publicada é mf-v<VERSION>-r<MF_RELEASE>
 // (o workflow confere). Subir 1 a cada versão nova; nunca reiniciar nem reaproveitar,

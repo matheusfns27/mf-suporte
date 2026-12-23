@@ -852,6 +852,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("mf-update-service-unreachable-tip", "O serviço do MF Suporte não está rodando, e é ele que instala as atualizações. Reinicie o computador; se continuar, reinstale o MF Suporte."),
         ("mf-update-service-not-started-tip", "O serviço não foi iniciado (a permissão do Windows foi recusada ou falhou). Tente de novo e clique em \"Sim\" no pedido do Windows."),
         ("mf-stop-service-confirm-tip", "Este computador vai ficar inacessível para o suporte e sem atualizações até o serviço ser iniciado de novo. Parar mesmo?"),
+        ("mf-tray-close-confirm-tip", "Fechar desliga o acesso remoto a este computador: quem estiver conectado é desconectado e o suporte não consegue entrar. O acesso volta quando você abrir o MF Suporte pelo atalho ou reiniciar o computador e entrar no Windows. Fechar?"),
+        ("mf-tray-close-failed-tip", "Não foi possível desligar o acesso remoto: o serviço do MF Suporte não respondeu. O computador pode continuar acessível. Tente de novo."),
         ("mf-update-background-tip", "A atualização continua em segundo plano."),
         ("mf-update-portable-tip", "Versão portátil: baixe a nova versão em mfsolution.tech/suporte"),
         ("mf-update-card-title", "Atualizações"),

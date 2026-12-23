@@ -348,7 +348,10 @@ impl RendezvousMediator {
             let timeout = Arc::new(RwLock::new(CONNECT_TIMEOUT));
             let conn_start_time = Instant::now();
             *SOLVING_PK_MISMATCH.lock().await = "".to_owned();
-            if !config::option2bool("stop-service", &Config::get_option("stop-service"))
+            // MF Suporte: zerado ANTES de ler o estado, para não perder um "religar". Sem isto, com o acesso
+            // desligado, o laço giraria a cada 33 ms.
+            MANUAL_RESTARTED.store(false, Ordering::SeqCst);
+            if !crate::common::mf_access_off()
                 && !crate::platform::installing_service()
             {
                 let mut futs = Vec::new();
@@ -1415,7 +1418,7 @@ async fn direct_server(server: ServerPtr) {
         let disabled = !option2bool(
             OPTION_DIRECT_SERVER,
             &Config::get_option(OPTION_DIRECT_SERVER),
-        ) || option2bool("stop-service", &Config::get_option("stop-service"));
+        ) || crate::common::mf_access_off();
         if !disabled && listener.is_none() {
             port = get_direct_port();
             match hbb_common::tcp::listen_any(port as _).await {

@@ -314,6 +314,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("mf-update-service-unreachable-tip", "The MF Suporte service is not running, and it is what installs updates. Restart the computer; if it persists, reinstall MF Suporte."),
         ("mf-update-service-not-started-tip", "The service was not started (the Windows permission was refused or failed). Try again and click \"Yes\" on the Windows prompt."),
         ("mf-stop-service-confirm-tip", "This computer will be unreachable for support and will not receive updates until the service is started again. Stop it anyway?"),
+        ("mf-tray-close-confirm-tip", "Closing turns off remote access to this computer: anyone connected is disconnected and support cannot get in. Access returns when you open MF Suporte from its shortcut, or restart the computer and sign in to Windows. Close?"),
+        ("mf-tray-close-failed-tip", "Could not turn off remote access: the MF Suporte service did not respond. This computer may still be reachable. Please try again."),
         ("mf-update-background-tip", "The update continues in the background."),
         ("mf-update-portable-tip", "Portable version: download the new version at mfsolution.tech/suporte"),
         ("mf-update-card-title", "Updates"),

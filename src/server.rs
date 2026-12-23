@@ -218,6 +218,10 @@ pub async fn create_tcp_connection(
     secure: bool,
     meta: ConnectionMeta,
 ) -> ResultType<()> {
+    // MF Suporte: toda conexão recebida passa por aqui (direta, relay, UDP e WebRTC).
+    if crate::common::mf_access_closed() {
+        bail!("remote access is closed on this computer");
+    }
     let mut stream = stream;
     // The address the connection layer keys on, whitelist and admission alike.
     let addr = hbb_common::try_into_v4(addr);

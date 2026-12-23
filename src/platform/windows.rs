@@ -3622,6 +3622,15 @@ pub fn update_me(debug: bool) -> ResultType<()> {
         .flatten()
         .collect::<Vec<_>>();
     kill_process_by_pids(&app_exe_name, tray_pids)?;
+    // MF Suporte: com o acesso desligado no "Fechar", a atualização não reabre a bandeja nem a janela: isso
+    // religaria o acesso sem ninguém pedir. Lê a opção direto, porque aqui não é o processo do serviço.
+    let access_closed = Config::get_option(crate::common::MF_OPTION_ACCESS_CLOSED) == "Y";
+    let (main_window_sessions, tray_sessions) = if access_closed {
+        log::info!("MF Suporte: acesso remoto desligado, a bandeja e a janela não serão reabertas.");
+        (Vec::new(), Vec::new())
+    } else {
+        (main_window_sessions, tray_sessions)
+    };
     let is_service_running = is_self_service_running();
 
     let mut version_major = "0";
@@ -4255,6 +4264,41 @@ pub fn try_kill_broker() {
         ))
         .creation_flags(winapi::um::winbase::CREATE_NO_WINDOW)
         .spawn());
+}
+
+/// MF Suporte: pergunta "Sim/Não" na frente das outras janelas ("Não" é o padrão). Bloqueia até a resposta.
+pub fn mf_confirm(text: &str) -> bool {
+    mf_message(text, MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES
+}
+
+/// MF Suporte: aviso com "OK" na frente das outras janelas. Bloqueia até fechar.
+pub fn mf_alert(text: &str) {
+    mf_message(text, MB_OK | MB_ICONWARNING);
+}
+
+fn mf_message(text: &str, flags: UINT) -> i32 {
+    let text = wide_string(text);
+    let caption = wide_string(&crate::get_app_name());
+    unsafe {
+        MessageBoxW(
+            std::ptr::null_mut(),
+            text.as_ptr(),
+            caption.as_ptr(),
+            flags | MB_TOPMOST | MB_SETFOREGROUND,
+        )
+    }
+}
+
+/// MF Suporte: o mesmo que clicar no X da janela principal (ela se esconde). As janelas de conexão ficam abertas.
+pub fn mf_close_main_window() {
+    let class_name = wide_string(FLUTTER_RUNNER_WIN32_WINDOW_CLASS);
+    let window_name = wide_string(&crate::get_app_name());
+    unsafe {
+        let window = FindWindowW(class_name.as_ptr(), window_name.as_ptr());
+        if !window.is_null() && IsWindowVisible(window) != FALSE {
+            PostMessageW(window, WM_CLOSE, 0, 0);
+        }
+    }
 }
 
 pub fn message_box(text: &str) {

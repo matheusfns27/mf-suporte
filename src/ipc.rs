@@ -543,6 +543,10 @@ pub enum Data {
     /// `Some(true/false)`. No modo aviso, a pergunta de atualização espera a sessão acabar.
     #[cfg(target_os = "windows")]
     MfActiveConns(Option<bool>),
+    /// MF Suporte: bandeja -> serviço: desliga (`true`) ou religa (`false`) o acesso remoto, sem parar o
+    /// serviço. O serviço grava, encerra as conexões abertas e responde com o estado que ficou valendo.
+    #[cfg(target_os = "windows")]
+    MfAccessClosed(bool),
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     Whiteboard((String, crate::whiteboard::CustomEvent)),
     ControlPermissionsRemoteModify(Option<bool>),
@@ -1283,6 +1287,22 @@ async fn handle(data: Data, stream: &mut Connection) {
         Data::MfActiveConns(None) => {
             let active = !crate::updater::has_no_active_conns();
             allow_err!(stream.send(&Data::MfActiveConns(Some(active))).await);
+        }
+        #[cfg(target_os = "windows")]
+        Data::MfAccessClosed(closed) => {
+            if closed != crate::common::mf_access_closed() {
+                Config::set_option(
+                    crate::common::MF_OPTION_ACCESS_CLOSED.to_owned(),
+                    if closed { "Y" } else { "" }.to_owned(),
+                );
+                log::info!("MF Suporte: acesso remoto desligado = {closed}");
+                RendezvousMediator::restart();
+            }
+            if closed {
+                crate::hbbs_http::sync::mf_close_all_conns();
+            }
+            let state = crate::common::mf_access_closed();
+            allow_err!(stream.send(&Data::MfAccessClosed(state)).await);
         }
         #[cfg(target_os = "windows")]
         Data::MfUpdateStatus(None) => {
@@ -2140,7 +2160,10 @@ pub async fn get_rendezvous_server(ms_timeout: u64) -> (String, Vec<String>) {
 /// manda o mapa de opções inteiro, às vezes com cópia de até ~1 s atrás: o valor do serviço
 /// sempre vence, para um ajuste na tela logo depois de uma checagem não apagar a última
 /// verificação nem zerar a contagem dos 7 dias do aviso.
-const MF_SERVICE_UPDATE_KEYS: [&str; 3] = [
+///
+/// O acesso desligado na bandeja também entra aqui: só `MfAccessClosed` o muda.
+const MF_SERVICE_UPDATE_KEYS: [&str; 4] = [
+    crate::common::MF_OPTION_ACCESS_CLOSED,
     "mf-update-last-check",
     "mf-update-available",
     "mf-update-available-since",
@@ -2496,6 +2519,20 @@ pub async fn mf_update_ipc(start: bool, auto: bool) -> ResultType<crate::updater
         Some(Data::MfUpdateStatus(Some(state))) => Ok(state),
         Some(_) => bail!("unexpected MF update IPC response"),
         None => bail!("MF update IPC closed"),
+    }
+}
+
+/// MF Suporte: bandeja -> serviço: desliga ou religa o acesso remoto. `Ok` só se o serviço confirmou.
+#[cfg(target_os = "windows")]
+#[tokio::main(flavor = "current_thread")]
+pub async fn mf_set_access_closed(closed: bool) -> ResultType<()> {
+    const TIMEOUT_MS: u64 = 2_000;
+    let mut c = connect(TIMEOUT_MS, "").await?;
+    c.send(&Data::MfAccessClosed(closed)).await?;
+    match c.next_timeout(TIMEOUT_MS).await? {
+        Some(Data::MfAccessClosed(state)) if state == closed => Ok(()),
+        Some(_) => bail!("unexpected MF access IPC response"),
+        None => bail!("MF access IPC closed"),
     }
 }
 

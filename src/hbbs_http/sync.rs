@@ -116,7 +116,7 @@ async fn start_hbbs_sync_async() {
                     *PRO.lock().unwrap() = false;
                     continue;
                 }
-                if config::option2bool("stop-service", &Config::get_option("stop-service")) {
+                if crate::common::mf_access_off() {
                     continue;
                 }
                 let conns = Connection::alive_conns();
@@ -146,7 +146,7 @@ async fn start_hbbs_sync_async() {
                     info_uploaded.last_uploaded.map(|x| x.elapsed() >= UPLOAD_SYSINFO_TIMEOUT).unwrap_or(true);
                 if need_upload {
                     v["version"] = json!(crate::VERSION);
-                    crate::mf_painel::completar_sysinfo(&mut v).await;
+                    crate::mf_painel::completar_sysinfo(&mut v);
                     v["id"] = json!(id);
                     v["uuid"] = json!(crate::encode64(hbb_common::get_uuid()));
                     let ab_name = Config::get_option(keys::OPTION_PRESET_ADDRESS_BOOK_NAME);
@@ -339,6 +339,7 @@ const BLOCKED_CONFIG_OPTIONS: &[&str] = &[
     // Recording location and service state.
     keys::OPTION_WINDOWS_SERVICE_VIDEO_SAVE_DIRECTORY,
     "stop-service",
+    crate::common::MF_OPTION_ACCESS_CLOSED,
     "reg_recovery",
 ];
 
@@ -400,6 +401,16 @@ async fn handle_config_options(
     }
     Config::set_options(options);
     Ok(())
+}
+
+/// MF Suporte: encerra todas as conexões abertas neste computador, inclusive redirecionamento de porta.
+#[cfg(not(any(target_os = "ios")))]
+pub fn mf_close_all_conns() {
+    SENDER
+        .lock()
+        .unwrap()
+        .send(Connection::alive_conns())
+        .ok();
 }
 
 #[allow(unused)]
