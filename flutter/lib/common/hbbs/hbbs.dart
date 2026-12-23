@@ -82,6 +82,8 @@ class PeerPayload {
   String user_name = '';
   String? device_group_name;
   String note = '';
+  // MF Suporte: nome cadastrado no painel ("Nome · Grupo").
+  String alias = '';
 
   PeerPayload.fromJson(Map<String, dynamic> json)
       : id = json['id'] ?? '',
@@ -90,7 +92,8 @@ class PeerPayload {
         user = json['user'] ?? '',
         user_name = json['user_name'] ?? '',
         device_group_name = json['device_group_name'] ?? '',
-        note = json['note'] ?? '';
+        note = json['note'] ?? '',
+        alias = json['alias'] ?? '';
 
   static Peer toPeer(PeerPayload p) {
     return Peer.fromJson({
@@ -101,6 +104,7 @@ class PeerPayload {
       "hostname": p.info['device_name'],
       "device_group_name": p.device_group_name,
       "note": p.note,
+      "alias": p.alias,
     });
   }
 

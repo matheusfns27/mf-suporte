@@ -90,6 +90,7 @@ class Peer {
       "platform": platform,
       "login_name": loginName,
       "device_group_name": device_group_name,
+      "alias": alias,
     };
   }
 

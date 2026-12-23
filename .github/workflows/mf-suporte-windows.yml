@@ -234,10 +234,16 @@ jobs:
             updater:: \
             common::tests::parses_mf_suporte_release_url \
             common::tests::rejects_untrusted_release_urls_and_unstable_versions \
+            common::tests::mf_painel_fixo_e_https \
             2>&1 | tee cargo-test-atualizacao.log
           passaram=$(sed -nE 's/^test result: ok\. ([0-9]+) passed.*/\1/p' cargo-test-atualizacao.log | awk '{s+=$1} END {print s+0}')
-          if [ "$passaram" -lt 15 ]; then
-            echo "::error::Só $passaram testes de atualização rodaram (esperado ao menos 15)"
+          if [ "$passaram" -lt 16 ]; then
+            echo "::error::Só $passaram testes de atualização rodaram (esperado ao menos 16)"
+            exit 1
+          fi
+          # O endereço fixo do painel é regra de segurança: o teste dele tem de ter rodado, não só o total bater.
+          if ! grep -Eq 'mf_painel_fixo_e_https \.\.\. ok' cargo-test-atualizacao.log; then
+            echo "::error::O teste mf_painel_fixo_e_https não rodou"
             exit 1
           fi
           echo "$passaram testes de atualização passaram."

@@ -3015,7 +3015,8 @@ impl Connection<'_> {
                     #[cfg(windows)]
                     if !crate::platform::is_prelogin()
                         && !err.to_string().contains(crate::platform::EXPLORER_EXE)
-                        && !crate::hbbs_http::sync::is_pro()
+                    // MF Suporte: o original ignora esta falha quando há painel (is_pro). Aqui não: sem a janela de
+                    // conexões o cliente não veria quem está conectado, então a conexão é encerrada como sempre foi.
                     {
                         allow_err!(tx_from_cm_clone.send(Data::CmErr(err.to_string())));
                     }

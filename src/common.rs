@@ -1298,10 +1298,17 @@ pub fn get_custom_rendezvous_server(custom: String) -> String {
 }
 
 #[inline]
-pub fn get_api_server(api: String, custom: String) -> String {
+pub fn get_api_server(_api: String, _custom: String) -> String {
     if Config::no_register_device() {
         return "".to_owned();
     }
+    // MF Suporte: endereço fixo. Nem opção salva nem nome do executável apontam para outro painel.
+    MF_API_SERVER.to_owned()
+}
+
+// Original do RustDesk, mantida sem uso para facilitar a junção com as versões novas.
+#[allow(dead_code)]
+fn get_api_server_rustdesk(api: String, custom: String) -> String {
     let mut res = get_api_server_(api, custom);
     if res.ends_with('/') {
         res.pop();
@@ -1443,7 +1450,10 @@ fn should_use_tcp_proxy_for_api_url(url: &str, api_url: &str) -> bool {
 
 #[inline]
 fn is_tcp_proxy_api_target(url: &str) -> bool {
-    should_use_tcp_proxy_for_api_url(url, &ui_get_api_server())
+    // MF Suporte: o hbbs livre não repassa pedidos HTTP (isso é do Server Pro). Com o painel fora do ar, tentar
+    // por ele só atrasaria e mandaria a senha do login para um servidor que não a usa.
+    const HBBS_REPASSA_API: bool = false;
+    HBBS_REPASSA_API && should_use_tcp_proxy_for_api_url(url, &ui_get_api_server())
 }
 
 #[inline]
@@ -2546,6 +2556,11 @@ pub fn rustdesk_interval(i: Interval) -> ThrottledInterval {
 // Windows, da pasta de configuração e do link "mfsuporte://".
 pub const MF_APP_NAME: &str = "MFSuporte";
 pub const MF_SERVER: &str = "rd.mfsolution.tech";
+// Painel de contas (login, lista de computadores e registro dos PCs). Sempre HTTPS na 443.
+pub const MF_API_SERVER: &str = "https://suporte.mfsolution.tech";
+// O painel pode mandar "políticas" (opções) na resposta do contato de rotina. O nosso não usa isso: desligado
+// para que um painel invadido não mude a configuração dos computadores.
+pub const MF_ACEITA_POLITICAS_DO_PAINEL: bool = false;
 // Chave PÚBLICA do servidor (a privada fica só na VPS). Trocar aqui se o servidor for recriado.
 pub const MF_PUB_KEY: &str = "oiKjFaNUc70z7hZSIr2EInKbrZaw2V4l884iKjMY3V8=";
 
@@ -2553,7 +2568,7 @@ pub const MF_PUB_KEY: &str = "oiKjFaNUc70z7hZSIr2EInKbrZaw2V4l884iKjMY3V8=";
 // Número da release deste executável: a tag publicada é mf-v<VERSION>-r<MF_RELEASE>
 // (o workflow confere). Subir 1 a cada versão nova; nunca reiniciar nem reaproveitar,
 // mesmo se a versão do RustDesk mudar: só instala metadados assinados com N maior que este.
-pub const MF_RELEASE: u32 = 12;
+pub const MF_RELEASE: u32 = 13;
 pub const MF_GITHUB_OWNER: &str = "matheusfns27";
 pub const MF_GITHUB_REPO: &str = "mf-suporte";
 pub const MF_TAG_PREFIX: &str = "mf-v";
@@ -2575,6 +2590,9 @@ fn apply_mf_suporte() {
     forcar.insert(keys::OPTION_CUSTOM_RENDEZVOUS_SERVER.to_owned(), MF_SERVER.to_owned());
     forcar.insert(keys::OPTION_RELAY_SERVER.to_owned(), MF_SERVER.to_owned());
     forcar.insert(keys::OPTION_KEY.to_owned(), MF_PUB_KEY.to_owned());
+    forcar.insert(keys::OPTION_API_SERVER.to_owned(), MF_API_SERVER.to_owned());
+    // Senha e token do técnico passam pelo painel: nunca aceitar certificado inválido.
+    forcar.insert(keys::OPTION_ALLOW_INSECURE_TLS_FALLBACK.to_owned(), "N".to_owned());
     // Atualização automática e silenciosa ligada em todas as instalações (só do GitHub do
     // fork, com metadados assinados pela chave da MFSolution: ver updater.rs).
     forcar.insert(keys::OPTION_ALLOW_AUTO_UPDATE.to_owned(), "Y".to_owned());
@@ -3447,6 +3465,16 @@ mod tests {
         assert!(!is_public("hello-rustdesk.com"));
         assert!(!is_public("api.rustdesk.com.evil.test"));
         assert!(!is_public("https://rustdesk.com@evil.test"));
+    }
+
+    #[test]
+    fn mf_painel_fixo_e_https() {
+        for (api, custom) in [("", ""), ("http://atacante.example", "outro.example")] {
+            assert_eq!(get_api_server(api.to_owned(), custom.to_owned()), MF_API_SERVER);
+        }
+        assert!(MF_API_SERVER.starts_with("https://") && !MF_API_SERVER.ends_with('/'));
+        assert!(!is_public(MF_API_SERVER));
+        assert!(!can_fallback_to_raw_tcp(&format!("{MF_API_SERVER}/api/login")));
     }
 
     #[test]
