@@ -4972,14 +4972,11 @@ pub trait Interface: Send + Clone + 'static + Sized {
         self.get_lch().read().unwrap().policy_relay
     }
 
+    // MF Suporte: sempre vazio. O código só serve ao Server Pro; com ele o programa espera uma troca de chaves que o
+    // hbbs livre não faz, e "Trocar de lado" falhava depois de 18 s ("Failed to secure tcp"). Quem autoriza a troca é
+    // o switch_uuid, conferido entre os dois computadores (send_switch_login_request), e ele continua igual.
     fn get_switch_code(&self) -> String {
-        match self.get_lch().read().unwrap().switch_uuid.clone() {
-            Some(u) if !u.is_empty() => {
-                use hbb_common::sodiumoxide::crypto::hash::sha256;
-                crate::encode64(sha256::hash(u.as_bytes()).0)
-            }
-            _ => String::new(),
-        }
+        String::new()
     }
 
     fn swap_modifier_mouse(&self, _msg: &mut base::protos::message::MouseEvent) {}
