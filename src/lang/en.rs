@@ -296,6 +296,15 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("wayland-drm-tip", "For unattended access on Wayland, try DRM screen capture, or use X11 if it does not work."),
         ("login-wayland-drm-tip", "To access the Wayland login screen, try DRM screen capture or switch it to X11."),
         ("unicode-input-tip", "Capture Unicode text sent by tools such as KeePassXC Auto-Type. Requires input source 1."),
+        // MF Suporte: Entrar/Sair e "Adicionar dispositivo" na tela inicial.
+        ("mf-login-button", "Sign in"),
+        ("mf-add-device", "Add device"),
+        ("mf-no-group", "(No group)"),
+        ("mf-add-device-id-tip", "Enter the device ID."),
+        ("mf-add-device-group-tip", "Choose a group from the list."),
+        ("mf-add-device-ok-tip", "Device added. It appears in Accessible devices."),
+        ("mf-add-device-denied-tip", "Your account can't add devices."),
+        ("mf-add-device-error-tip", "Couldn't reach the panel. Try again."),
         // MF Suporte: atualização pedida pelo usuário (src/updater/manual.rs).
         ("mf-update-check", "Check for updates"),
         ("mf-update-checking", "Checking for updates…"),

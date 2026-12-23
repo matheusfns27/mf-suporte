@@ -44,9 +44,66 @@ jobs:
       platform: x64
       target_version: Windows10
 
+  # Conferência rápida das telas próprias (poucos minutos), antes da compilação longa: análise do Dart e testes de
+  # tela, com imagens para olhar. Se falhar, o build do Windows nem começa.
+  conferir-telas:
+    name: Conferir telas do MF Suporte
+    needs: [generate-bridge]
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+          submodules: recursive
+
+      - name: Restore bridge files
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: bridge-artifact
+          path: ./
+
+      - name: Install flutter
+        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
+        with:
+          channel: "stable"
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: false
+
+      - name: Patch flutter
+        run: |
+          raiz=$(dirname "$(dirname "$(which flutter)")")
+          cp .github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff "$raiz"
+          cd "$raiz" && git apply flutter_3.24.4_dropdown_menu_enableFilter.diff
+
+      - name: Get Flutter packages (lockfile enforced)
+        working-directory: flutter
+        run: flutter pub get --enforce-lockfile
+
+      - name: Analisar o código das telas
+        working-directory: flutter
+        run: |
+          flutter analyze --no-fatal-infos --no-fatal-warnings \
+            lib/common/widgets/mf_tela_inicial.dart lib/common/widgets/peer_tab_page.dart \
+            lib/desktop/pages/desktop_home_page.dart test/mf_tela_inicial_test.dart
+
+      - name: Testar as telas e gerar as imagens
+        working-directory: flutter
+        run: flutter test --update-goldens test/mf_tela_inicial_test.dart
+
+      - name: Guardar as imagens
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: telas-mf-suporte
+          path: flutter/test/telas/*.png
+          if-no-files-found: warn
+
   build-windows-x64:
     name: x86_64-pc-windows-msvc
-    needs: [build-RustDeskTempTopMostWindow, generate-bridge]
+    needs: [build-RustDeskTempTopMostWindow, generate-bridge, conferir-telas]
     runs-on: windows-2022
     # Só leitura: as actions de terceiros deste job (LLVM, Flutter, vcpkg) não recebem token
     # de escrita nem OIDC. Atestação e release ficam no job "publicar", que só baixa o artefato.

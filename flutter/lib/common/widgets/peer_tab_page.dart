@@ -4,6 +4,7 @@ import 'package:bot_toast/bot_toast.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common/widgets/address_book.dart';
 import 'package:flutter_hbb/common/widgets/dialog.dart';
+import 'package:flutter_hbb/common/widgets/mf_tela_inicial.dart';
 import 'package:flutter_hbb/common/widgets/my_group.dart';
 import 'package:flutter_hbb/common/widgets/peers_view.dart';
 import 'package:flutter_hbb/common/widgets/peer_card.dart';
@@ -597,6 +598,7 @@ class _PeerTabPageState extends State<PeerTabPage>
         offstage: model.currentTab != PeerTabIndex.ab.index,
         child: _toggleTags(),
       ),
+      if (isDesktop) const MfBotaoAdicionar(),
     ];
   }
 
@@ -695,6 +697,16 @@ class _PeerSearchBarState extends State<PeerSearchBar> {
   var drawer = false;
 
   @override
+  void dispose() {
+    // A barra de seleção múltipla destrói a busca aberta; avisa depois do quadro, fora do dispose.
+    if (drawer) {
+      WidgetsBinding.instance
+          .addPostFrameCallback((_) => mfBuscaAberta.value = false);
+    }
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
     return drawer
         ? _buildSearchBar()
@@ -704,6 +716,7 @@ class _PeerSearchBarState extends State<PeerSearchBar> {
             padding: const EdgeInsets.only(right: 2),
             onTap: () {
               setState(() {
+                mfBuscaAberta.value = true;
                 drawer = true;
               });
             },
@@ -775,6 +788,7 @@ class _PeerSearchBarState extends State<PeerSearchBar> {
                         setState(() {
                           peerSearchTextController.clear();
                           peerSearchText.value = "";
+                          mfBuscaAberta.value = false;
                           drawer = false;
                         });
                       },
