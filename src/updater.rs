@@ -111,6 +111,49 @@ pub(crate) enum UpdateOutcome {
     NotifiedAvailable,
 }
 
+/// MF Suporte: em que etapa a atualização falhou, para o diagnóstico (mf_diagnostico) contar sem ler o texto.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) enum TipoFalha {
+    /// Metadados sem assinatura válida.
+    Assinatura,
+    /// Arquivo baixado com tamanho ou sha256 diferente do assinado.
+    Hash,
+    /// O instalador não iniciou.
+    Instalador,
+    /// O GitHub respondeu com este código HTTP.
+    Http(u16),
+}
+
+/// O erro original com a etapa. Mostra o mesmo texto de antes.
+#[derive(Debug)]
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) struct FalhaAtualizacao {
+    pub(crate) tipo: TipoFalha,
+    pub(crate) erro: hbb_common::anyhow::Error,
+}
+
+impl FalhaAtualizacao {
+    pub(crate) fn nova(
+        tipo: TipoFalha,
+        erro: hbb_common::anyhow::Error,
+    ) -> hbb_common::anyhow::Error {
+        hbb_common::anyhow::Error::new(Self { tipo, erro })
+    }
+}
+
+impl std::fmt::Display for FalhaAtualizacao {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(&self.erro, f)
+    }
+}
+
+impl std::error::Error for FalhaAtualizacao {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        self.erro.source()
+    }
+}
+
 /// MF Suporte: tempo que o instalador lançado tem para encerrar este processo. Dentro dele, um
 /// novo lançamento (ex.: a automática que esperava no UPDATE_RUN_LOCK enquanto a manual
 /// lançava) não acontece: dois `--update` quase juntos brigariam pelos mesmos arquivos.
@@ -277,7 +320,11 @@ pub(crate) fn run_check_and_record(
             "MF Suporte: checagem de atualização terminou: {:?}",
             outcome
         ),
-        Err(e) => log::error!("MF Suporte: erro ao verificar/instalar atualização: {}", e),
+        Err(e) => log::error!(
+            target: crate::common::MF_LOG_JA_CONTADO,
+            "MF Suporte: erro ao verificar/instalar atualização: {}",
+            e
+        ),
     }
     if counts_as_completed_check(&result) {
         record_last_check();
@@ -452,6 +499,8 @@ fn start_auto_update_check_(rx_msg: Receiver<UpdateMsg>) {
                 "MF Suporte: checagem automática adiada: há conexão ativa (nova tentativa em {} min)",
                 RETRY_INTERVAL.as_secs() / 60
             );
+            #[cfg(target_os = "windows")]
+            crate::mf_diagnostico::atualizacao_adiada();
             retry_at = Some(Instant::now() + RETRY_INTERVAL);
             continue;
         }
@@ -477,6 +526,13 @@ fn forget_stale_available_notice() {
 /// trava de conexões ativas e o MIN_INTERVAL; a verificação de assinatura, hash e tamanho é a
 /// mesma da automática.
 fn check_update(manually: bool) -> ResultType<UpdateOutcome> {
+    let result = check_update_(manually);
+    #[cfg(target_os = "windows")]
+    crate::mf_diagnostico::atualizacao_terminou(&result);
+    result
+}
+
+fn check_update_(manually: bool) -> ResultType<UpdateOutcome> {
     let _run_guard = UPDATE_RUN_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -603,13 +659,27 @@ fn check_update(manually: bool) -> ResultType<UpdateOutcome> {
         if manually {
             manual::set_state(manual::MfUpdateState::Installing);
         }
-        update_new_version(
+        // Anotado antes: o instalador encerra este processo, e quem confere se deu certo é o próximo.
+        if let Ok((_, alvo)) = crate::common::release_id_from_update_url(&update_url)
+            .and_then(|id| crate::common::mf_release_from_release_id(&id))
+        {
+            crate::mf_diagnostico::instalador_vai_iniciar(alvo);
+        }
+        if let Err(e) = update_new_version(
             update_msi,
             version,
             &file_path,
             &artifact.sha256,
             artifact.size,
-        )?;
+        ) {
+            crate::mf_diagnostico::instalador_nao_iniciou();
+            // Arquivo trocado entre o download e a instalação já vem marcado como Hash.
+            return Err(if e.is::<FalhaAtualizacao>() {
+                e
+            } else {
+                FalhaAtualizacao::nova(TipoFalha::Instalador, e)
+            });
+        }
         record_launch(&file_path);
     }
     #[cfg(target_os = "macos")]
@@ -746,7 +816,9 @@ fn update_new_version(
                     ));
                 }
                 remove_update_file(file_path);
-                bail!("Failed to run the new version \"{}\": {}", version, e);
+                // MF Suporte: o mesmo texto, com o erro original guardado (número do Windows, etapa).
+                let text = format!("Failed to run the new version \"{}\": {}", version, e);
+                return Err(e.context(text));
             }
         }
     }

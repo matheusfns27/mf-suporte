@@ -191,6 +191,13 @@ pub fn core_main() -> Option<CoreMainAction> {
             log_name = name;
         }
     }
+    // MF Suporte: o mesmo log, com a contagem de erros do diagnóstico (mf_diagnostico).
+    #[cfg(target_os = "windows")]
+    {
+        crate::mf_diagnostico::iniciar_log(&log_name);
+        crate::mf_diagnostico::iniciar();
+    }
+    #[cfg(not(target_os = "windows"))]
     hbb_common::init_log(false, &log_name);
 
     // linux uni (url) go here.

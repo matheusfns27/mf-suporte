@@ -348,16 +348,17 @@ impl RendezvousMediator {
             let timeout = Arc::new(RwLock::new(CONNECT_TIMEOUT));
             let conn_start_time = Instant::now();
             *SOLVING_PK_MISMATCH.lock().await = "".to_owned();
-            // MF Suporte: zerado ANTES de ler o estado, para não perder um "religar". Sem isto, com o acesso
-            // desligado, o laço giraria a cada 33 ms.
+            // MF Suporte: zerados ANTES de ler o estado, para não perder um "religar" nem um "Fechar": quem chama
+            // restart() já gravou a opção, então um pedido que chegue antes daqui é visto na leitura abaixo, e um
+            // que chegue depois encerra as conexões e o laço recomeça. Nesta ordem (restart() grava na inversa),
+            // MANUAL_RESTARTED nunca se perde. Sem zerar, com o acesso desligado, o laço giraria a cada 33 ms.
             MANUAL_RESTARTED.store(false, Ordering::SeqCst);
+            SHOULD_EXIT.store(false, Ordering::SeqCst);
             if !crate::common::mf_access_off()
                 && !crate::platform::installing_service()
             {
                 let mut futs = Vec::new();
                 let servers = Config::get_rendezvous_servers();
-                SHOULD_EXIT.store(false, Ordering::SeqCst);
-                MANUAL_RESTARTED.store(false, Ordering::SeqCst);
                 for host in servers.clone() {
                     let server = server.clone();
                     let timeout = timeout.clone();

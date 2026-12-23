@@ -232,13 +232,14 @@ jobs:
           cargo test --locked --release --lib --features "$FEATURES" -- \
             update_metadata:: \
             updater:: \
+            mf_diagnostico:: \
             common::tests::parses_mf_suporte_release_url \
             common::tests::rejects_untrusted_release_urls_and_unstable_versions \
             common::tests::mf_painel_fixo_e_https \
             2>&1 | tee cargo-test-atualizacao.log
           passaram=$(sed -nE 's/^test result: ok\. ([0-9]+) passed.*/\1/p' cargo-test-atualizacao.log | awk '{s+=$1} END {print s+0}')
-          if [ "$passaram" -lt 16 ]; then
-            echo "::error::Só $passaram testes de atualização rodaram (esperado ao menos 16)"
+          if [ "$passaram" -lt 35 ]; then
+            echo "::error::Só $passaram testes rodaram (esperado ao menos 35: 16 da atualização e 19 do diagnóstico)"
             exit 1
           fi
           # O endereço fixo do painel é regra de segurança: o teste dele tem de ter rodado, não só o total bater.
@@ -246,7 +247,12 @@ jobs:
             echo "::error::O teste mf_painel_fixo_e_https não rodou"
             exit 1
           fi
-          echo "$passaram testes de atualização passaram."
+          # O que o diagnóstico envia é regra de privacidade: o teste do formato do pedido tem de ter rodado.
+          if ! grep -Eq 'pedido_e_resposta_identicos_ao_contrato \.\.\. ok' cargo-test-atualizacao.log; then
+            echo "::error::O teste pedido_e_resposta_identicos_ao_contrato não rodou"
+            exit 1
+          fi
+          echo "$passaram testes de atualização e diagnóstico passaram."
 
       - name: find Runner.res
         # Windows: find Runner.res (compiled from ./flutter/windows/runner/Runner.rc), copy to ./Runner.res

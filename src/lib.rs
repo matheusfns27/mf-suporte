@@ -15,6 +15,8 @@ mod server;
 pub use self::server::*;
 mod client;
 mod lan;
+#[cfg(target_os = "windows")]
+mod mf_diagnostico;
 #[cfg(not(any(target_os = "ios")))]
 mod mf_painel;
 #[cfg(not(any(target_os = "ios")))]

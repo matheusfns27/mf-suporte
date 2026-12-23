@@ -2561,6 +2561,9 @@ pub const MF_API_SERVER: &str = "https://suporte.mfsolution.tech";
 // O painel pode mandar "políticas" (opções) na resposta do contato de rotina. O nosso não usa isso: desligado
 // para que um painel invadido não mude a configuração dos computadores.
 pub const MF_ACEITA_POLITICAS_DO_PAINEL: bool = false;
+// `target` das linhas ERROR que já têm código próprio no diagnóstico (mf_diagnostico), para não contarem de novo
+// como erro_codigo. O arquivo de log não mostra o target: a linha gravada é a mesma.
+pub const MF_LOG_JA_CONTADO: &str = "mf_ja_contado";
 // Chave PÚBLICA do servidor (a privada fica só na VPS). Trocar aqui se o servidor for recriado.
 pub const MF_PUB_KEY: &str = "oiKjFaNUc70z7hZSIr2EInKbrZaw2V4l884iKjMY3V8=";
 
@@ -2583,7 +2586,7 @@ pub fn mf_access_closed() -> bool {
 // Número da release deste executável: a tag publicada é mf-v<VERSION>-r<MF_RELEASE>
 // (o workflow confere). Subir 1 a cada versão nova; nunca reiniciar nem reaproveitar,
 // mesmo se a versão do RustDesk mudar: só instala metadados assinados com N maior que este.
-pub const MF_RELEASE: u32 = 13;
+pub const MF_RELEASE: u32 = 14;
 pub const MF_GITHUB_OWNER: &str = "matheusfns27";
 pub const MF_GITHUB_REPO: &str = "mf-suporte";
 pub const MF_TAG_PREFIX: &str = "mf-v";

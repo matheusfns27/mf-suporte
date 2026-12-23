@@ -3026,6 +3026,12 @@ impl Connection<'_> {
                 let tx_from_cm_clone = p.tx_from_cm.clone();
                 if let Err(err) = start_ipc(p.rx_to_cm, p.tx_from_cm).await {
                     log::warn!("ipc to connection manager exit: {}", err);
+                    #[cfg(windows)]
+                    if !crate::platform::is_prelogin()
+                        && !err.to_string().contains(crate::platform::EXPLORER_EXE)
+                    {
+                        crate::mf_diagnostico::janela_de_conexoes_falhou(&err);
+                    }
                     // https://github.com/rustdesk/rustdesk-server-pro/discussions/382#discussioncomment-10525725, cm may start failed
                     #[cfg(windows)]
                     if !crate::platform::is_prelogin()
@@ -3039,10 +3045,11 @@ impl Connection<'_> {
             });
             #[cfg(all(windows, feature = "flutter"))]
             std::thread::spawn(move || {
-                // MF Suporte: a bandeja religa o acesso; uma conexão que caiu no "Fechar" não pode reabri-la.
+                // MF Suporte: a bandeja religa o acesso; uma conexão que caiu no "Fechar" não pode reabri-la. O
+                // estado é lido por último: a busca de processos demora, e o "Fechar" pode chegar no meio dela.
                 if crate::is_server()
-                    && !crate::common::mf_access_closed()
                     && !crate::check_process("--tray", false)
+                    && !crate::common::mf_access_closed()
                 {
                     crate::platform::run_as_user(vec!["--tray"]).ok();
                 }
@@ -6734,11 +6741,16 @@ async fn start_ipc(
     }
 
     let mut stream = stream.ok_or(anyhow!("none stream"))?;
+    // MF Suporte: o fim da conexão já foi avisado à janela. Ela fecha o canal na hora, e isso não é falha dela.
+    let mut encerrando = false;
     loop {
         tokio::select! {
             res = stream.next() => {
                 match res {
                     Err(err) => {
+                        if encerrando {
+                            bail!("expected");
+                        }
                         return Err(err.into());
                     }
                     Ok(Some(data)) => {
@@ -6776,6 +6788,7 @@ async fn start_ipc(
             res = rx_to_cm.recv() => {
                 match res {
                     Some(data) => {
+                        encerrando |= matches!(data, Data::Close | Data::Disconnected);
                         if let Data::FS(ipc::FS::WriteBlock{id,
                             file_num,
                             data,

@@ -263,7 +263,11 @@ fn run_manual_update(manually: bool) {
             "MF Suporte: atualização pedida pela tela terminou: {:?}",
             outcome
         ),
-        Err(err) => log::error!("MF Suporte: atualização pedida pela tela falhou: {}", err),
+        Err(err) => log::error!(
+            target: crate::common::MF_LOG_JA_CONTADO,
+            "MF Suporte: atualização pedida pela tela falhou: {}",
+            err
+        ),
     }
     let state = state_after_manual_run(&result);
     let launched = state == MfUpdateState::Installing;
@@ -273,6 +277,7 @@ fn run_manual_update(manually: bool) {
         // Espera só o que falta desde o lançamento (que pode ter sido da checagem automática).
         std::thread::sleep(installer_grace_remaining());
         log::error!(
+            target: crate::common::MF_LOG_JA_CONTADO,
             "MF Suporte: o instalador foi lançado há {} s e o serviço continua no ar; atualização considerada falha",
             INSTALLER_GRACE.as_secs()
         );

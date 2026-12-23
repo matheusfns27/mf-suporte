@@ -768,6 +768,8 @@ async fn run_service(_arguments: Vec<OsString>) -> ResultType<()> {
                         continue;
                     }
                     let mut close_sent = false;
+                    // MF Suporte: só conta como queda se havia processo e a sessão do Windows é a mesma.
+                    let mf_conta_queda = !h_process.is_null() && tmp == session_id;
                     if tmp != session_id && stored_usid != Some(session_id) {
                         log::info!("session changed from {} to {}", session_id, tmp);
                         session_id = tmp;
@@ -783,6 +785,9 @@ async fn run_service(_arguments: Vec<OsString>) -> ResultType<()> {
                             && exit_code != STILL_ACTIVE
                             && CloseHandle(h_process) == TRUE)
                     {
+                        if mf_conta_queda {
+                            crate::mf_diagnostico::servico_terminou(exit_code);
+                        }
                         match launch_server(session_id, !close_sent).await {
                             Ok(ptr) => {
                                 h_process = ptr;

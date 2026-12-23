@@ -1,5 +1,6 @@
+use super::{FalhaAtualizacao, TipoFalha};
 use crate::hbbs_http::create_http_client_with_url_strict;
-use hbb_common::{bail, log, ResultType};
+use hbb_common::{anyhow::anyhow, bail, log, ResultType};
 use std::{
     io::{Read, Seek, Write},
     path::{Path, PathBuf},
@@ -71,10 +72,13 @@ pub(super) fn ensure_verified_update_artifact(
     let client = create_http_client_with_url_strict(download_url)?;
     let response = client.get(download_url).send()?;
     if !response.status().is_success() {
-        bail!(
-            "Failed to download the new version file: {}",
-            response.status()
-        );
+        return Err(FalhaAtualizacao::nova(
+            TipoFalha::Http(response.status().as_u16()),
+            anyhow!(
+                "Failed to download the new version file: {}",
+                response.status()
+            ),
+        ));
     }
     let mut limited_response = CountingReader {
         inner: response.take(expected_size.saturating_add(1)),
@@ -220,12 +224,15 @@ fn copy_and_verify_update_artifact<R: Read>(
     let bytes_written = std::io::copy(reader, file)?;
     file.flush()?;
     if bytes_written != expected_size {
-        bail!(
-            "Update artifact size mismatch for {}: expected {}, got {}",
-            temp_path.display(),
-            expected_size,
-            bytes_written
-        );
+        return Err(FalhaAtualizacao::nova(
+            TipoFalha::Hash,
+            anyhow!(
+                "Update artifact size mismatch for {}: expected {}, got {}",
+                temp_path.display(),
+                expected_size,
+                bytes_written
+            ),
+        ));
     }
     verify_update_file_sha256(file, temp_path, expected_sha256)
 }
@@ -251,12 +258,15 @@ fn verify_update_file_sha256<R: Read + Seek>(
         Err(Sha256VerificationError::Mismatch {
             expected_sha256,
             actual_sha256,
-        }) => bail!(
-            "SHA256 mismatch for {}: expected {}, got {}",
-            path.display(),
-            expected_sha256,
-            actual_sha256
-        ),
+        }) => Err(FalhaAtualizacao::nova(
+            TipoFalha::Hash,
+            anyhow!(
+                "SHA256 mismatch for {}: expected {}, got {}",
+                path.display(),
+                expected_sha256,
+                actual_sha256
+            ),
+        )),
         Err(Sha256VerificationError::Io(err)) => Err(err.into()),
     }
 }

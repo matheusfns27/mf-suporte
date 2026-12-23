@@ -305,7 +305,14 @@ impl<T: Subscriber + From<ConnInner>> ServiceTmpl<T> {
                     log::debug!("Enter {} service inner loop", sp.name());
                     let tm = time::Instant::now();
                     if let Err(err) = callback(sp.clone()) {
-                        log::error!("Error of {} service: {}", sp.name(), err);
+                        // MF Suporte: o vídeo já conta as próprias falhas (video_service), e "SWITCH" é só o pedido
+                        // de recomeçar com outra configuração.
+                        let target = if Server::is_video_service_name(&sp.name()) {
+                            crate::common::MF_LOG_JA_CONTADO
+                        } else {
+                            module_path!()
+                        };
+                        log::error!(target: target, "Error of {} service: {}", sp.name(), err);
                         if tm.elapsed() > time::Duration::from_millis(MAX_ERROR_TIMEOUT) {
                             error_timeout = HIBERNATE_TIMEOUT;
                         } else {

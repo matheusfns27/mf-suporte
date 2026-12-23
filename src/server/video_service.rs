@@ -629,7 +629,11 @@ fn run(vs: VideoService) -> ResultType<()> {
     #[cfg(windows)]
     let dxgi_recovery_state = vs.dxgi_recovery_state.clone();
     let sp = vs.sp;
-    let mut c = get_capturer(vs.source, display_idx, last_portable_service_running)?;
+    let mut c = get_capturer(vs.source, display_idx, last_portable_service_running).map_err(|err| {
+        #[cfg(windows)]
+        crate::mf_diagnostico::registrar_erro(crate::mf_diagnostico::SESSAO_CAPTURA, &err);
+        err
+    })?;
     #[cfg(windows)]
     // ACCESS_LOST marks the next successful capturer creation as a recovery. This timestamp is
     // consumed once and temporarily holds off the normal WouldBlock-to-GDI fallback, giving the
@@ -670,7 +674,9 @@ fn run(vs: VideoService) -> ResultType<()> {
     ) {
         Ok(result) => result,
         Err(err) => {
-            log::error!("Failed to create encoder: {err:?}, fallback to VP9");
+            log::error!(target: crate::common::MF_LOG_JA_CONTADO, "Failed to create encoder: {err:?}, fallback to VP9");
+            #[cfg(windows)]
+            crate::mf_diagnostico::registrar_erro(crate::mf_diagnostico::SESSAO_VIDEO, &err);
             Encoder::set_fallback(&EncoderCfg::VPX(VpxEncoderConfig {
                 width: c.width as _,
                 height: c.height as _,
@@ -687,7 +693,12 @@ fn run(vs: VideoService) -> ResultType<()> {
                 last_portable_service_running,
                 vs.source,
                 display_idx,
-            )?
+            )
+            .map_err(|err| {
+                #[cfg(windows)]
+                crate::mf_diagnostico::registrar_erro(crate::mf_diagnostico::SESSAO_VIDEO, &err);
+                err
+            })?
         }
     };
     #[cfg(feature = "vram")]
@@ -866,7 +877,16 @@ fn run(vs: VideoService) -> ResultType<()> {
                         }
                     }
 
-                    let frame = frame.to(encoder.yuvfmt(), &mut yuv, &mut mid_data)?;
+                    let frame = frame
+                        .to(encoder.yuvfmt(), &mut yuv, &mut mid_data)
+                        .map_err(|err| {
+                            #[cfg(windows)]
+                            crate::mf_diagnostico::registrar_erro(
+                                crate::mf_diagnostico::SESSAO_VIDEO,
+                                &err,
+                            );
+                            err
+                        })?;
                     static_refresh.on_frame(&frame);
                     let result = handle_one_frame(
                         display_idx,
@@ -992,10 +1012,19 @@ fn run(vs: VideoService) -> ResultType<()> {
                         );
                         dxgi_recovery_state.lock().unwrap().take_fallback_pending();
                     }
+                    crate::mf_diagnostico::registrar_erro_io(
+                        crate::mf_diagnostico::SESSAO_CAPTURA,
+                        &err,
+                    );
                     c.set_gdi();
                     log::info!("dxgi error, fall back to gdi: {:?}", err);
                     continue;
                 }
+                #[cfg(windows)]
+                crate::mf_diagnostico::registrar_erro_io(
+                    crate::mf_diagnostico::SESSAO_CAPTURA,
+                    &err,
+                );
                 return Err(err.into());
             }
             _ => {
@@ -1319,7 +1348,12 @@ fn handle_one_frame(
             *encode_fail_counter += 1;
             // Encoding errors are not frequent except on Android
             if !cfg!(target_os = "android") {
-                log::error!("encode fail: {e:?}, times: {}", *encode_fail_counter,);
+                log::error!(target: crate::common::MF_LOG_JA_CONTADO, "encode fail: {e:?}, times: {}", *encode_fail_counter,);
+            }
+            // MF Suporte: quadro ainda sem saída e troca pedida pelo próprio codificador não são falha.
+            #[cfg(windows)]
+            if !vpx_no_output && e.to_string() != scrap::codec::ENCODE_NEED_SWITCH {
+                crate::mf_diagnostico::registrar_erro(crate::mf_diagnostico::SESSAO_VIDEO, &e);
             }
             let max_fail_times = if cfg!(target_os = "android") && encoder.is_hardware() {
                 9
@@ -1332,14 +1366,14 @@ fn handle_one_frame(
                 *encode_fail_counter = 0;
                 if encoder.is_hardware() {
                     encoder.disable();
-                    log::error!("switch due to encoding fails, first frame: {first}, error: {e:?}");
+                    log::error!(target: crate::common::MF_LOG_JA_CONTADO, "switch due to encoding fails, first frame: {first}, error: {e:?}");
                     bail!("SWITCH");
                 }
             }
             match e.to_string().as_str() {
                 scrap::codec::ENCODE_NEED_SWITCH => {
                     encoder.disable();
-                    log::error!("switch due to encoder need switch");
+                    log::error!(target: crate::common::MF_LOG_JA_CONTADO, "switch due to encoder need switch");
                     bail!("SWITCH");
                 }
                 _ => {}

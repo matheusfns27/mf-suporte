@@ -6,7 +6,8 @@ use crate::{
     hbbs_http::create_http_client_with_url_strict,
     update_metadata::{MfVerifiedRelease, UpdateArtifactQuery, VerifiedUpdateArtifact},
 };
-use hbb_common::{bail, ResultType};
+use super::{FalhaAtualizacao, TipoFalha};
+use hbb_common::{anyhow::anyhow, bail, ResultType};
 use std::{
     io::Read,
     path::{Component, Path, PathBuf},
@@ -125,7 +126,9 @@ pub(super) fn verified_update_artifact_from_release_page_url(
         Some(release_id.as_str()),
         *query,
         MF_RELEASE,
-    )? {
+    )
+    .map_err(|e| FalhaAtualizacao::nova(TipoFalha::Assinatura, e))?
+    {
         Some(release) => Ok(release.artifact),
         None => bail!(
             "Signed release {} is not newer than the installed release r{}",
@@ -158,6 +161,7 @@ pub(crate) fn latest_verified_mf_release() -> ResultType<Option<MfVerifiedReleas
         query,
         MF_RELEASE,
     )
+    .map_err(|e| FalhaAtualizacao::nova(TipoFalha::Assinatura, e))
 }
 
 fn fetch_update_sidecar_bytes(url: &str) -> ResultType<Vec<u8>> {
@@ -167,10 +171,13 @@ fn fetch_update_sidecar_bytes(url: &str) -> ResultType<Vec<u8>> {
         .timeout(UPDATE_SIDECAR_HTTP_REQUEST_TIMEOUT)
         .send()?;
     if !response.status().is_success() {
-        bail!(
-            "Failed to download update metadata sidecar: {}",
-            response.status()
-        );
+        return Err(FalhaAtualizacao::nova(
+            TipoFalha::Http(response.status().as_u16()),
+            anyhow!(
+                "Failed to download update metadata sidecar: {}",
+                response.status()
+            ),
+        ));
     }
     read_limited_response_bytes(
         &mut response,

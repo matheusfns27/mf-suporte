@@ -120,11 +120,14 @@ pub fn launch_verified_exe_update_as_system(
     )?;
     let size = std::fs::metadata(update.path())?.len();
     if size != expected_size {
-        bail!(
-            "Protected update file size mismatch: expected {}, got {}",
-            expected_size,
-            size
-        );
+        return Err(crate::updater::FalhaAtualizacao::nova(
+            crate::updater::TipoFalha::Hash,
+            anyhow!(
+                "Protected update file size mismatch: expected {}, got {}",
+                expected_size,
+                size
+            ),
+        ));
     }
     let path = update
         .path()

@@ -73,10 +73,20 @@ impl ProtectedInstallFile {
             file.sync_all()?;
             if let Some(expected) = expected_sha256 {
                 crate::update_hash::verify_sha256_reader(&mut file, expected).map_err(|error| {
-                    anyhow!(
+                    let text = anyhow!(
                         "Failed to verify staged installer file {}: {error:?}",
                         path.display()
-                    )
+                    );
+                    // MF Suporte: arquivo trocado depois do download, para o diagnóstico.
+                    match error {
+                        crate::update_hash::Sha256VerificationError::Mismatch { .. } => {
+                            crate::updater::FalhaAtualizacao::nova(
+                                crate::updater::TipoFalha::Hash,
+                                text,
+                            )
+                        }
+                        _ => text,
+                    }
                 })?;
             }
             duplicate_cleanup_handle(&file)

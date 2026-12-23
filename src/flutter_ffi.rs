@@ -84,7 +84,14 @@ fn initialize(app_dir: &str, custom_client_config: &str) {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
         // core_main's init_log does not work for flutter since it is only applied to its load_library in main.c
+        #[cfg(not(target_os = "windows"))]
         hbb_common::init_log(false, "flutter_ffi");
+        // MF Suporte: só faz algo se o core_main saiu antes de chegar lá (janela aberta já conectando).
+        #[cfg(target_os = "windows")]
+        {
+            crate::mf_diagnostico::iniciar_log("flutter_ffi");
+            crate::mf_diagnostico::iniciar();
+        }
     }
 }
 

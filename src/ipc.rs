@@ -547,6 +547,13 @@ pub enum Data {
     /// serviço. O serviço grava, encerra as conexões abertas e responde com o estado que ficou valendo.
     #[cfg(target_os = "windows")]
     MfAccessClosed(bool),
+    /// MF Suporte: janela, bandeja e `--cm` -> serviço: erros contados na conta do usuário (só códigos e
+    /// contagens, conferidos de novo no serviço). Responde `MfDiagnosticoRecebido`; `false` = quem respondeu não é
+    /// o serviço, e quem mandou guarda.
+    #[cfg(target_os = "windows")]
+    MfDiagnostico(Vec<crate::mf_diagnostico::Evento>),
+    #[cfg(target_os = "windows")]
+    MfDiagnosticoRecebido(bool),
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     Whiteboard((String, crate::whiteboard::CustomEvent)),
     ControlPermissionsRemoteModify(Option<bool>),
@@ -1303,6 +1310,11 @@ async fn handle(data: Data, stream: &mut Connection) {
             }
             let state = crate::common::mf_access_closed();
             allow_err!(stream.send(&Data::MfAccessClosed(state)).await);
+        }
+        #[cfg(target_os = "windows")]
+        Data::MfDiagnostico(eventos) => {
+            let recebido = crate::mf_diagnostico::receber(eventos);
+            allow_err!(stream.send(&Data::MfDiagnosticoRecebido(recebido)).await);
         }
         #[cfg(target_os = "windows")]
         Data::MfUpdateStatus(None) => {
@@ -2533,6 +2545,22 @@ pub async fn mf_set_access_closed(closed: bool) -> ResultType<()> {
         Some(Data::MfAccessClosed(state)) if state == closed => Ok(()),
         Some(_) => bail!("unexpected MF access IPC response"),
         None => bail!("MF access IPC closed"),
+    }
+}
+
+/// MF Suporte: entrega ao serviço os erros contados neste processo. `Ok` só se o serviço guardou.
+#[cfg(target_os = "windows")]
+#[tokio::main(flavor = "current_thread")]
+pub async fn mf_entregar_diagnostico(
+    eventos: Vec<crate::mf_diagnostico::Evento>,
+) -> ResultType<()> {
+    const TIMEOUT_MS: u64 = 2_000;
+    let mut c = connect(TIMEOUT_MS, "").await?;
+    c.send(&Data::MfDiagnostico(eventos)).await?;
+    match c.next_timeout(TIMEOUT_MS).await? {
+        Some(Data::MfDiagnosticoRecebido(true)) => Ok(()),
+        Some(_) => bail!("unexpected MF diagnostics IPC response"),
+        None => bail!("MF diagnostics IPC closed"),
     }
 }
 
