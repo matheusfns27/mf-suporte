@@ -29,6 +29,7 @@ import 'package:window_manager/window_manager.dart';
 import 'package:window_size/window_size.dart' as window_size;
 
 import '../consts.dart';
+import 'common/widgets/mf_tela_inicial.dart' show mfGuardarNomeDoPainel;
 import 'common/widgets/overlay.dart';
 import 'mobile/pages/file_manager_page.dart';
 import 'mobile/pages/remote_page.dart';
@@ -2557,6 +2558,8 @@ connectMainDesktop(String id,
     String? connToken,
     bool? isSharedPassword,
     String loginMethod = ''}) async {
+  // MF Suporte: a janela mostra o nome cadastrado no painel.
+  await mfGuardarNomeDoPainel(id);
   if (isFileTransfer) {
     await rustDeskWinManager.newFileTransfer(id,
         loginMethod: loginMethod,
@@ -3338,7 +3341,9 @@ Widget buildErrorBanner(BuildContext context,
 }
 
 String getDesktopTabLabel(String peerId, String alias) {
-  String label = alias.isEmpty ? peerId : alias;
+  // MF Suporte: com nome cadastrado, a aba e o título mostram só ele, sem "@computador".
+  if (alias.trim().isNotEmpty) return alias.trim();
+  String label = peerId;
   try {
     String peer = bind.mainGetPeerSync(id: peerId);
     Map<String, dynamic> config = jsonDecode(peer);

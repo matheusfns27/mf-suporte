@@ -590,4 +590,24 @@ void main() {
     await esperarToast(tester);
     expect(binding.nomesLocais, isEmpty);
   });
+
+  test('nome do painel sai sem o grupo', () {
+    expect(mfNomeSemGrupo('PC de casa · MFSolution', 'MFSolution'), 'PC de casa');
+    expect(mfNomeSemGrupo('PC de casa', ''), 'PC de casa');
+    expect(mfNomeSemGrupo('Sala · Fundos', 'MFSolution'), 'Sala · Fundos');
+  });
+
+  test('título da conexão: o nome do painel, sem "@computador"', () async {
+    gFFI.groupModel.peers.assignAll([pc()]);
+    addTearDown(gFFI.groupModel.peers.clear);
+    await mfGuardarNomeDoPainel('123456789');
+    expect(binding.nomesLocais, {'123456789': 'Nome erado'});
+    expect(getDesktopTabLabel('123456789', 'Nome erado'), 'Nome erado');
+  });
+
+  test('computador fora do painel continua com o nome daqui', () async {
+    gFFI.groupModel.peers.clear();
+    await mfGuardarNomeDoPainel('123456789');
+    expect(binding.nomesLocais, isEmpty);
+  });
 }

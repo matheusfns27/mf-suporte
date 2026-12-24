@@ -243,6 +243,30 @@ Future<void> mfEditarDispositivo(String id, {VoidCallback? aoSalvar}) async {
   }
 }
 
+/// Nome cadastrado no painel, sem o grupo. O painel manda "Nome · Grupo".
+String mfNomeSemGrupo(String nome, String grupo) {
+  final fim = ' · $grupo';
+  final semGrupo = grupo.isNotEmpty && nome.endsWith(fim)
+      ? nome.substring(0, nome.length - fim.length)
+      : nome;
+  return semGrupo.trim();
+}
+
+/// Antes de conectar, guarda neste computador o nome do painel: o título da conexão, Recentes e Favoritos usam ele.
+/// Quem não está na lista do painel fica como estava. Nunca impede a conexão.
+Future<void> mfGuardarNomeDoPainel(String id) async {
+  try {
+    final p = gFFI.groupModel.peers.firstWhereOrNull((p) => p.id == id);
+    if (p == null) return;
+    final nome = mfNomeSemGrupo(p.alias, p.device_group_name);
+    if (nome.isEmpty || nome == id) return;
+    if (await bind.mainGetPeerOption(id: id, key: 'alias') == nome) return;
+    await bind.mainSetPeerAlias(id: id, alias: nome);
+  } catch (e) {
+    debugPrint('mf dispositivos: falha ao guardar o nome');
+  }
+}
+
 /// Recentes e Favoritos mostram o nome guardado neste computador: acompanha o do painel. Só para quem já está
 /// nessas listas, porque gravar o nome criaria o registro e o dispositivo apareceria em Recentes.
 Future<void> _guardarNomeLocal(String id, String nome) async {
