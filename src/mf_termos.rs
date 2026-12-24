@@ -107,7 +107,26 @@ fn para_enviar() -> Option<(String, Aceite)> {
         LocalConfig::get_option(MF_OPTION_TERMOS),
     ]
     .into_iter()
-    .find_map(|texto| Aceite::ler(&texto).map(|aceite| (texto, aceite)))
+    .filter_map(|texto| Aceite::ler(&texto).map(|aceite| (texto, aceite)))
+    .max_by_key(|(_, aceite)| aceite.versao)
+}
+
+/// Lido do disco: na memória o aceite existiria mesmo sem ter sido gravado.
+fn gravado() -> bool {
+    valido(&LocalConfig::get_option_from_file(MF_OPTION_TERMOS))
+}
+
+/// Logo depois de instalar, o serviço já consta como rodando mas ainda não responde: insiste por 2 minutos.
+fn entregar_depois(texto: String) {
+    std::thread::spawn(move || {
+        for _ in 0..12 {
+            std::thread::sleep(Duration::from_secs(10));
+            if crate::ipc::mf_termos(Some(texto.clone())).is_ok() {
+                return;
+            }
+        }
+        log::warn!("MF Suporte: aceite não entregue ao serviço; fica para a próxima abertura");
+    });
 }
 
 lazy_static::lazy_static! {
@@ -122,7 +141,7 @@ pub fn trava() -> bool {
     if LIBERADO.load(Ordering::Relaxed) {
         return false;
     }
-    if *SEM_INSTALAR && local().is_none() {
+    if *SEM_INSTALAR && !gravado() {
         return true;
     }
     LIBERADO.store(true, Ordering::Relaxed);
@@ -156,7 +175,12 @@ pub fn pendente() -> String {
                     }
                 }
             }
-            Err(err) => log::warn!("MF Suporte: o serviço não informou o aceite: {err}"),
+            Err(err) => {
+                log::warn!("MF Suporte: o serviço não informou o aceite: {err}");
+                if let Some(texto) = local.clone().filter(|_| !*SEM_INSTALAR) {
+                    entregar_depois(texto);
+                }
+            }
         }
     }
     if local.is_some() {
@@ -190,8 +214,8 @@ pub fn aceitar(pedido: &str) -> bool {
     };
     let texto = aceite.texto();
     guardar_local(&texto);
-    // Relido do disco: na memória ele existiria mesmo sem ter sido gravado.
-    if !valido(&LocalConfig::get_option_from_file(MF_OPTION_TERMOS)) {
+    if !gravado() {
+        guardar_local("");
         log::error!("MF Suporte: não foi possível guardar o aceite dos termos");
         return false;
     }

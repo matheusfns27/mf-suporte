@@ -151,7 +151,9 @@ class _MfTermosPaginaState extends State<MfTermosPagina>
 
   /// Fechar a janela (Alt+F4, barra de tarefas) vale como "Não aceito".
   @override
-  void onWindowClose() => widget.aoRecusar();
+  void onWindowClose() {
+    if (!_gravando) widget.aoRecusar();
+  }
 
   @override
   void dispose() {
