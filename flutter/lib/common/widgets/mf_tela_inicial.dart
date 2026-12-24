@@ -1,7 +1,8 @@
 // MF Suporte (r14): peças próprias da tela inicial do computador.
 // - MfContaRodape: Entrar/Sair no rodapé da coluna esquerda.
 // - MfBotaoAdicionar e mfAdicionarDispositivo(): cadastro de um dispositivo no painel (ID, nome e grupo).
-// Quem decide se a conta pode adicionar é o servidor; aqui o botão só some para quem não pode.
+// - mfEditarDispositivo(): "Editar" do menu dos dispositivos (nome e grupo no painel).
+// Quem decide se a conta pode adicionar ou editar é o servidor; aqui as opções só somem para quem não pode.
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -107,10 +108,12 @@ class _Grupo {
 
 class _FalhaPainel implements Exception {
   final String mensagem;
-  _FalhaPainel(this.mensagem);
+  final int status; // 0 = sem resposta
+  _FalhaPainel(this.mensagem, [this.status = 0]);
 }
 
-Future<Map<String, dynamic>> _pedir(String caminho, {Object? corpo}) async {
+Future<Map<String, dynamic>> _pedir(String caminho,
+    {Object? corpo, bool alterar = false}) async {
   final http.Response resp;
   try {
     final uri = Uri.parse('${await bind.mainGetApiServer()}$caminho');
@@ -118,7 +121,8 @@ Future<Map<String, dynamic>> _pedir(String caminho, {Object? corpo}) async {
     cabecalhos['Content-Type'] = 'application/json';
     resp = corpo == null
         ? await http.get(uri, headers: cabecalhos)
-        : await http.post(uri, headers: cabecalhos, body: jsonEncode(corpo));
+        : await (alterar ? http.put : http.post)(uri,
+            headers: cabecalhos, body: jsonEncode(corpo));
   } catch (e) {
     debugPrint('mf dispositivos: sem resposta do painel');
     throw _FalhaPainel(translate('mf-add-device-error-tip'));
@@ -132,15 +136,19 @@ Future<Map<String, dynamic>> _pedir(String caminho, {Object? corpo}) async {
   if (resp.statusCode == 200 || resp.statusCode == 201) return dados;
   if (resp.statusCode == 401) await gFFI.userModel.reset(resetOther: true);
   final erro = dados['error'];
-  throw _FalhaPainel(erro is String && erro.isNotEmpty
-      ? erro
-      : translate('mf-add-device-error-tip'));
+  throw _FalhaPainel(
+      erro is String && erro.isNotEmpty
+          ? erro
+          : translate('mf-add-device-error-tip'),
+      resp.statusCode);
 }
 
 bool _abrindo = false;
 
 /// Abre o login se preciso, busca os grupos no painel e mostra a janela de cadastro.
-Future<void> mfAdicionarDispositivo() async {
+/// [id] e [nome] já vêm preenchidos quando o "Editar" encontra um dispositivo que ainda não está no painel.
+Future<void> mfAdicionarDispositivo(
+    {String id = '', String nome = '', VoidCallback? aoSalvar}) async {
   if (_abrindo) return; // clique duplo não abre duas janelas
   _abrindo = true;
   try {
@@ -151,23 +159,10 @@ Future<void> mfAdicionarDispositivo() async {
       showToast(translate('mf-add-device-denied-tip'));
       return;
     }
-    var cancelado = false;
-    final aviso = gFFI.dialogManager
-        .showLoading(translate('Waiting'), onCancel: () => cancelado = true);
-    final grupos = <_Grupo>[_Grupo(0, translate('mf-no-group'))];
-    try {
-      final r = await _pedir('/api/dispositivos/opcoes');
-      for (final g in (r['grupos'] as List? ?? const [])) {
-        grupos.add(_Grupo(g['id'] as int, g['nome'] as String));
-      }
-    } on _FalhaPainel catch (e) {
-      if (!cancelado) showToast(e.mensagem);
-      return;
-    } finally {
-      gFFI.dialogManager.dismissByTag(aviso);
-    }
-    if (cancelado) return;
-    await _janela(grupos);
+    final r = await _buscar('/api/dispositivos/opcoes');
+    if (r == null) return;
+    await _janela(_grupos(r),
+        idInicial: id, nomeInicial: nome, aoSalvar: aoSalvar);
   } catch (e) {
     debugPrint('mf dispositivos: falha ao abrir a janela');
     showToast(translate('mf-add-device-error-tip'));
@@ -176,10 +171,96 @@ Future<void> mfAdicionarDispositivo() async {
   }
 }
 
-Future<void> _janela(List<_Grupo> grupos) async {
-  final id = IDTextEditingController(text: '');
-  final nome = TextEditingController();
-  final grupo = TextEditingController(text: grupos.first.nome);
+/// Pedido de leitura com o aviso "Aguardando". null = cancelado ou falhou (a falha já foi mostrada).
+/// Só o "não cadastrado" (404) sobe para quem chamou, quando [subir404].
+Future<Map<String, dynamic>?> _buscar(String caminho,
+    {bool subir404 = false}) async {
+  var cancelado = false;
+  final aviso = gFFI.dialogManager
+      .showLoading(translate('Waiting'), onCancel: () => cancelado = true);
+  try {
+    final r = await _pedir(caminho);
+    return cancelado ? null : r;
+  } on _FalhaPainel catch (e) {
+    if (cancelado) return null;
+    if (subir404 && e.status == 404) rethrow;
+    showToast(e.mensagem);
+    return null;
+  } finally {
+    gFFI.dialogManager.dismissByTag(aviso);
+  }
+}
+
+List<_Grupo> _grupos(Map<String, dynamic> r) => [
+      _Grupo(0, translate('mf-no-group')),
+      for (final g in (r['grupos'] as List? ?? const []))
+        _Grupo(g['id'] as int, g['nome'] as String),
+    ];
+
+final _reIdPainel = RegExp(r'^[A-Za-z0-9_-]{3,32}$');
+
+/// A conta pode editar este dispositivo no painel? Endereço IP ou ID de outro servidor não existe lá.
+bool mfPodeEditar(String id) =>
+    !bind.isDisableAccount() &&
+    gFFI.userModel.isLogin &&
+    gFFI.userModel.isAdmin.value &&
+    _reIdPainel.hasMatch(id);
+
+/// Janela de nome e grupo com o que está no painel. [aoSalvar] recarrega a aba de quem chamou.
+Future<void> mfEditarDispositivo(String id, {VoidCallback? aoSalvar}) async {
+  if (_abrindo || !mfPodeEditar(id)) return;
+  _abrindo = true;
+  var cadastrar = false;
+  try {
+    final r = await _buscar('/api/dispositivos/$id', subir404: true);
+    if (r == null) return;
+    final grupos = _grupos(r);
+    final g = r['grupo'];
+    final atual = g == null
+        ? grupos.first
+        : _Grupo(g['id'] as int, g['nome'] as String);
+    // Grupo arquivado não vem na lista: entra aqui para o dispositivo poder continuar nele.
+    if (!grupos.any((x) => x.id == atual.id)) grupos.add(atual);
+    await _janela(grupos,
+        idInicial: id,
+        editar: true,
+        nomeInicial: r['nome'] as String? ?? '',
+        grupoInicial: atual,
+        aoSalvar: aoSalvar);
+  } on _FalhaPainel {
+    cadastrar = true; // 404: ainda não está no painel
+  } catch (e) {
+    debugPrint('mf dispositivos: falha ao abrir a edição');
+    showToast(translate('mf-add-device-error-tip'));
+  } finally {
+    _abrindo = false;
+  }
+  if (cadastrar) {
+    showToast(translate('mf-edit-device-missing-tip'));
+    // Sugere o nome que o dispositivo tem neste computador.
+    final nome = await bind.mainGetPeerOption(id: id, key: 'alias');
+    await mfAdicionarDispositivo(id: id, nome: nome, aoSalvar: aoSalvar);
+  }
+}
+
+/// Recentes e Favoritos mostram o nome guardado neste computador: acompanha o do painel. Só para quem já está
+/// nessas listas, porque gravar o nome criaria o registro e o dispositivo apareceria em Recentes.
+Future<void> _guardarNomeLocal(String id, String nome) async {
+  if (await bind.mainPeerExists(id: id)) {
+    await bind.mainSetPeerAlias(id: id, alias: nome);
+  }
+}
+
+Future<void> _janela(List<_Grupo> grupos,
+    {String idInicial = '',
+    bool editar = false,
+    String nomeInicial = '',
+    _Grupo? grupoInicial,
+    VoidCallback? aoSalvar}) async {
+  final inicial = grupoInicial ?? grupos.first;
+  final id = IDTextEditingController(text: formatID(idInicial));
+  final nome = TextEditingController(text: nomeInicial);
+  final grupo = TextEditingController(text: inicial.nome);
   final enviando = false.obs;
   final erroId = ''.obs;
   final erroGrupo = ''.obs;
@@ -191,7 +272,7 @@ Future<void> _janela(List<_Grupo> grupos) async {
       erroId.value = '';
       erroGrupo.value = '';
       erro.value = '';
-      final rid = id.id.trim();
+      final rid = editar ? idInicial : id.id.trim();
       if (rid.isEmpty) {
         erroId.value = translate('mf-add-device-id-tip');
         return;
@@ -206,13 +287,33 @@ Future<void> _janela(List<_Grupo> grupos) async {
       }
       enviando.value = true;
       try {
-        await _pedir('/api/dispositivos', corpo: {
-          'rustdesk_id': rid,
-          'nome': nome.text.trim(),
-          'grupo_id': escolhido.id == 0 ? null : escolhido.id,
-        });
+        final novoNome = nome.text.trim();
+        final novoGrupo = escolhido.id == 0 ? null : escolhido.id;
+        if (editar) {
+          // Só vai o que mudou: não desfaz uma troca feita no site enquanto a janela estava aberta.
+          final mudou = {
+            if (novoNome != nomeInicial.trim()) 'nome': novoNome,
+            if (escolhido.id != inicial.id) 'grupo_id': novoGrupo,
+          };
+          if (mudou.isNotEmpty) {
+            await _pedir('/api/dispositivos/$rid',
+                corpo: mudou, alterar: true);
+          }
+        } else {
+          await _pedir('/api/dispositivos', corpo: {
+            'rustdesk_id': rid,
+            'nome': novoNome,
+            'grupo_id': novoGrupo,
+          });
+        }
+        // Sem nome no painel e sem mexer nele, o nome dado só neste computador fica como está.
+        if (novoNome.isNotEmpty || (editar && nomeInicial.trim().isNotEmpty)) {
+          await _guardarNomeLocal(rid, novoNome);
+        }
         close(true);
-        showToast(translate('mf-add-device-ok-tip'));
+        showToast(translate(
+            editar ? 'mf-edit-device-ok-tip' : 'mf-add-device-ok-tip'));
+        aoSalvar?.call();
         await UserModel.updateOtherModels();
       } on _FalhaPainel catch (e) {
         erro.value = e.mensagem;
@@ -229,7 +330,7 @@ Future<void> _janela(List<_Grupo> grupos) async {
         Text(t, style: const TextStyle(fontSize: 13)).marginOnly(bottom: 4);
 
     return CustomAlertDialog(
-      title: Text(translate('mf-add-device')),
+      title: Text(translate(editar ? 'mf-edit-device' : 'mf-add-device')),
       contentBoxConstraints: const BoxConstraints(minWidth: 360, maxWidth: 360),
       content: Obx(() => Column(
             mainAxisSize: MainAxisSize.min,
@@ -238,8 +339,8 @@ Future<void> _janela(List<_Grupo> grupos) async {
               rotulo(translate('ID')),
               TextField(
                 controller: id,
-                autofocus: true,
-                enabled: !enviando.value,
+                autofocus: !editar && idInicial.isEmpty,
+                enabled: !editar && !enviando.value,
                 inputFormatters: [
                   LengthLimitingTextInputFormatter(40),
                   IDTextInputFormatter(),
@@ -251,6 +352,7 @@ Future<void> _janela(List<_Grupo> grupos) async {
               rotulo(translate('Name')),
               TextField(
                 controller: nome,
+                autofocus: editar || idInicial.isNotEmpty,
                 enabled: !enviando.value,
                 inputFormatters: [LengthLimitingTextInputFormatter(120)],
               ).marginOnly(bottom: 12),
@@ -274,7 +376,7 @@ Future<void> _janela(List<_Grupo> grupos) async {
                 },
                 requestFocusOnTap: true,
                 controller: grupo,
-                initialSelection: grupos.first.id,
+                initialSelection: inicial.id,
                 errorText: erroGrupo.value.isEmpty ? null : erroGrupo.value,
                 dropdownMenuEntries: grupos
                     .map((g) => DropdownMenuEntry(value: g.id, label: g.nome))
@@ -292,7 +394,7 @@ Future<void> _janela(List<_Grupo> grupos) async {
           )),
       actions: [
         dialogButton('Cancel', onPressed: cancelar, isOutline: true),
-        dialogButton('Add', onPressed: enviar),
+        dialogButton(editar ? 'Save' : 'Add', onPressed: enviar),
       ],
       onSubmit: enviar,
       onCancel: cancelar,

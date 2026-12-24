@@ -15,6 +15,7 @@ import '../../models/peer_model.dart';
 import '../../models/platform_model.dart';
 import '../../desktop/widgets/material_mod_popup_menu.dart' as mod_menu;
 import '../../desktop/widgets/popup_menu.dart';
+import 'mf_tela_inicial.dart';
 import 'dart:math' as math;
 
 typedef PopupMenuEntryBuilder = Future<List<mod_menu.PopupMenuEntry<String>>>
@@ -48,6 +49,7 @@ class _PeerCard extends StatefulWidget {
 class _PeerCardState extends State<_PeerCard>
     with AutomaticKeepAliveClientMixin {
   var _menuPos = RelativeRect.fill;
+  var _menuAberto = false;
   final double _cardRadius = 16;
   final double _tileRadius = 5;
   final double _borderWidth = 2;
@@ -80,6 +82,15 @@ class _PeerCardState extends State<_PeerCard>
           }
         },
         onLongPress: () => peerTabModel.select(peer),
+        // MF Suporte: o botão direito abre o mesmo menu dos três pontinhos.
+        onSecondaryTapUp: isDesktop && !peerTabModel.multiSelectionMode
+            ? (e) {
+                final x = e.globalPosition.dx;
+                final y = e.globalPosition.dy;
+                _menuPos = RelativeRect.fromLTRB(x, y, x, y);
+                _showPeerMenu(peer.id);
+              }
+            : null,
         child: child);
   }
 
@@ -525,12 +536,21 @@ class _PeerCardState extends State<_PeerCard>
   /// Show the peer menu and handle user's choice.
   /// User might remove the peer or send a file to the peer.
   void _showPeerMenu(String id) async {
-    await mod_menu.showMenu(
-      context: context,
-      position: _menuPos,
-      items: await super.widget.popupMenuEntryBuilder(context),
-      elevation: 8,
-    );
+    // Nos três pontinhos, o clique direito chega por dois caminhos: o menu abre uma vez só.
+    if (_menuAberto) return;
+    _menuAberto = true;
+    try {
+      final items = await super.widget.popupMenuEntryBuilder(context);
+      if (!mounted) return;
+      await mod_menu.showMenu(
+        context: context,
+        position: _menuPos,
+        items: items,
+        elevation: 8,
+      );
+    } finally {
+      _menuAberto = false;
+    }
   }
 
   @override
@@ -868,6 +888,28 @@ abstract class BasePeerCard extends StatelessWidget {
     );
   }
 
+  /// MF Suporte: quem pode editar no painel vê "Editar" (nome e grupo); os outros, o "Renomear" só deste computador.
+  @protected
+  MenuEntryBase<String> _editOrRenameAction(String id) =>
+      mfPodeEditar(id) ? _mfEditAction(id) : _renameAction(id);
+
+  @protected
+  MenuEntryBase<String> _mfEditAction(String id) {
+    return MenuEntryButton<String>(
+      childBuilder: (TextStyle? style) => Text(
+        translate('Edit'),
+        style: style,
+      ),
+      // As abas do painel já são recarregadas ao salvar; Recentes, Favoritos e Descobertos, pelo _update.
+      proc: () => mfEditarDispositivo(id,
+          aoSalvar: tab == PeerTabIndex.group || tab == PeerTabIndex.ab
+              ? null
+              : _update),
+      padding: menuPadding,
+      dismissOnClicked: true,
+    );
+  }
+
   @protected
   MenuEntryBase<String> _renameAction(String id) {
     return MenuEntryButton<String>(
@@ -1090,7 +1132,7 @@ class RecentPeerCard extends BasePeerCard {
       menuItems.add(_createShortCutAction(peer.id));
     }
     if (isMobile || isDesktop || isWebDesktop) {
-      menuItems.add(_renameAction(peer.id));
+      menuItems.add(_editOrRenameAction(peer.id));
     }
     if (await bind.mainPeerHasPassword(id: peer.id)) {
       menuItems.add(_unrememberPasswordAction(peer.id));
@@ -1133,7 +1175,7 @@ class FavoritePeerCard extends BasePeerCard {
       menuItems.add(_createShortCutAction(peer.id));
     }
     if (isMobile || isDesktop || isWebDesktop) {
-      menuItems.add(_renameAction(peer.id));
+      menuItems.add(_editOrRenameAction(peer.id));
     }
     if (await bind.mainPeerHasPassword(id: peer.id)) {
       menuItems.add(_unrememberPasswordAction(peer.id));
@@ -1175,6 +1217,9 @@ class DiscoveredPeerCard extends BasePeerCard {
     if (isWindows) {
       menuItems.add(_createShortCutAction(peer.id));
     }
+    if (mfPodeEditar(peer.id)) {
+      menuItems.add(_mfEditAction(peer.id));
+    }
 
     if (!favs.contains(peer.id)) {
       menuItems.add(_addFavAction(peer.id));
@@ -1212,8 +1257,12 @@ class AddressBookPeerCard extends BasePeerCard {
     if (isWindows) {
       menuItems.add(_createShortCutAction(peer.id));
     }
+    if (mfPodeEditar(peer.id)) {
+      menuItems.add(_mfEditAction(peer.id));
+    }
     if (gFFI.abModel.current.canWrite()) {
-      if (isMobile || isDesktop || isWebDesktop) {
+      if (!mfPodeEditar(peer.id) &&
+          (isMobile || isDesktop || isWebDesktop)) {
         menuItems.add(_renameAction(peer.id));
       }
       if (gFFI.abModel.current.isPersonal() && peer.hash.isNotEmpty) {
@@ -1350,6 +1399,9 @@ class MyGroupPeerCard extends BasePeerCard {
     }
     if (isWindows) {
       menuItems.add(_createShortCutAction(peer.id));
+    }
+    if (mfPodeEditar(peer.id)) {
+      menuItems.add(_mfEditAction(peer.id));
     }
     // menuItems.add(MenuEntryDivider());
     // menuItems.add(_renameAction(peer.id));

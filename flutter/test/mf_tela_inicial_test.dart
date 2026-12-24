@@ -1,16 +1,21 @@
-// MF Suporte (r14): Entrar/Sair no rodapé e "Adicionar dispositivo". Roda no job "conferir-telas" do workflow do
+// MF Suporte (r14): Entrar/Sair no rodapé, "Adicionar dispositivo", "Editar" e o menu do botão direito. Roda no job "conferir-telas" do workflow do
 // Windows, que também guarda as imagens de test/telas/. Nenhum pedido sai daqui: o painel é simulado.
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/widgets/mf_tela_inicial.dart';
+import 'package:flutter_hbb/common/widgets/peer_card.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/generated_bridge.dart';
+import 'package:flutter_hbb/models/peer_model.dart';
+import 'package:flutter_hbb/models/peer_tab_model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:provider/provider.dart';
 
 /// Textos em português lidos do próprio src/lang/pt_BR.rs, para a imagem sair como no programa.
 Map<String, String> _textos() {
@@ -29,6 +34,38 @@ class _Binding extends Fake implements RustdeskImpl {
   int statusAdicionar = 201;
   Map<String, dynamic> respostaAdicionar = {'id': '123456789'};
   String _caminho = '';
+  int statusEditar = 200;
+  Map<String, dynamic> dispositivo = {};
+  bool noHistorico = false;
+  final nomesLocais = <String, String>{};
+  int recentesRecarregados = 0;
+
+  @override
+  Future<String> mainGetPeerOption(
+          {required String id, required String key, dynamic hint}) async =>
+      key == 'alias' ? 'Nome daqui' : '';
+
+  @override
+  Future<List<String>> mainGetFav({dynamic hint}) async => [];
+
+  @override
+  Future<bool> mainPeerHasPassword({required String id, dynamic hint}) async =>
+      false;
+
+  @override
+  Future<bool> mainPeerExists({required String id, dynamic hint}) async =>
+      noHistorico;
+
+  @override
+  Future<void> mainSetPeerAlias(
+      {required String id, required String alias, dynamic hint}) async {
+    nomesLocais[id] = alias;
+  }
+
+  @override
+  Future<void> mainLoadRecentPeers({dynamic hint}) async {
+    recentesRecarregados++;
+  }
 
   @override
   String translate(
@@ -79,6 +116,17 @@ class _Binding extends Fake implements RustdeskImpl {
   @override
   Future<String?> mainGetHttpStatus(
       {required String url, dynamic hint}) async {
+    if (_caminho.endsWith('/api/dispositivos/123456789')) {
+      return jsonEncode({
+        'headers': {'content-type': 'application/json; charset=utf-8'},
+        'status_code': statusEditar,
+        'body': jsonEncode(statusEditar != 200
+            ? {'error': 'Este dispositivo não está cadastrado na sua empresa'}
+            : _caminho.startsWith('put')
+                ? {'id': '123456789'}
+                : dispositivo),
+      });
+    }
     final adicionar = _caminho == 'post /api/dispositivos';
     return jsonEncode({
       'headers': {'content-type': 'application/json; charset=utf-8'},
@@ -132,7 +180,71 @@ void main() {
     binding.statusAdicionar = 201;
     binding.respostaAdicionar = {'id': '123456789'};
     mfBuscaAberta.value = false;
+    binding.statusEditar = 200;
+    binding.noHistorico = false;
+    binding.nomesLocais.clear();
+    binding.recentesRecarregados = 0;
+    binding.dispositivo = {
+      'id': '123456789',
+      'nome': 'Nome erado',
+      'grupo': {'id': 3, 'nome': 'Clientes'},
+      'grupos': [
+        {'id': 3, 'nome': 'Clientes'},
+        {'id': 7, 'nome': 'Igreja São João'},
+      ],
+    };
   });
+
+  Peer pc() => Peer.fromJson({
+        'id': '123456789',
+        'alias': 'Nome erado · Clientes',
+        'username': 'usuario',
+        'hostname': 'PC-01',
+        'platform': 'Windows',
+      });
+
+  /// Um cartão sozinho na janela, como nas abas da tela inicial.
+  Future<void> abrirCartao(WidgetTester tester, Widget cartao,
+      {PeerUiType tipo = PeerUiType.grid}) async {
+    tester.view.physicalSize = const Size(1366, 768);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    addTearDown(gFFI.dialogManager.dismissAll);
+    peerCardUiType.value = tipo;
+    addTearDown(() => peerCardUiType.value = PeerUiType.grid);
+    await tester.pumpWidget(MaterialApp(
+      navigatorKey: globalKey,
+      debugShowCheckedModeBanner: false,
+      theme:
+          MyTheme.lightTheme.copyWith(visualDensity: VisualDensity.compact),
+      home: ChangeNotifierProvider<PeerTabModel>.value(
+        value: gFFI.peerTabModel,
+        child: Scaffold(
+          body: Align(
+              alignment: Alignment.topLeft,
+              child: Padding(
+                  padding: const EdgeInsets.all(40),
+                  child: SizedBox(
+                      width: 220,
+                      height: tipo == PeerUiType.grid ? 140 : 42,
+                      child: cartao))),
+        ),
+      ),
+    ));
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> botaoDireito(WidgetTester tester, Finder onde) async {
+    await tester.tap(onde, buttons: kSecondaryButton);
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> editarPeloMenu(WidgetTester tester) async {
+    await botaoDireito(tester, find.text('Nome erado · Clientes'));
+    await tester.ensureVisible(find.text('Editar'));
+    await tester.tap(find.text('Editar'));
+    await tester.pumpAndSettle();
+  }
 
   /// Coluna esquerda de 200 px como na tela inicial e, à direita, a faixa de 32 px onde fica o botão.
   Future<void> abrir(WidgetTester tester, Size tamanho,
@@ -304,5 +416,167 @@ void main() {
     expect(find.byType(CustomAlertDialog), findsOneWidget);
     expect(find.textContaining('cadastrado na empresa'), findsOneWidget);
     await imagem('janela-erro-800');
+  });
+
+  for (final tipo in PeerUiType.values) {
+    testWidgets('botão direito abre o menu uma vez só em ${tipo.name}',
+        (tester) async {
+      conta(nome: 'usuario', admin: true);
+      await abrirCartao(tester, MyGroupPeerCard(peer: pc()), tipo: tipo);
+      // No cartão e em cima dos três pontinhos, onde o clique chega por dois caminhos.
+      for (final onde in [
+        find.text('Nome erado · Clientes'),
+        find.byIcon(Icons.more_vert)
+      ]) {
+        await botaoDireito(tester, onde);
+        expect(find.text('Editar'), findsOneWidget);
+        if (tipo == PeerUiType.grid) await imagem('menu-1366');
+        await tester.tapAt(const Offset(1300, 740));
+        await tester.pumpAndSettle();
+        expect(find.text('Editar'), findsNothing);
+      }
+      // Os três pontinhos com o botão esquerdo continuam funcionando.
+      await tester.tap(find.byIcon(Icons.more_vert));
+      await tester.pumpAndSettle();
+      expect(find.text('Editar'), findsOneWidget);
+    });
+  }
+
+  testWidgets('técnico não vê Editar; em Recentes continua com Renomear',
+      (tester) async {
+    conta(nome: 'tecnico');
+    await abrirCartao(tester, MyGroupPeerCard(peer: pc()));
+    await botaoDireito(tester, find.text('Nome erado · Clientes'));
+    expect(find.text('Editar'), findsNothing);
+    await tester.tapAt(const Offset(1300, 740));
+    await tester.pumpAndSettle();
+    await abrirCartao(tester, RecentPeerCard(peer: pc()));
+    await botaoDireito(tester, find.text('Nome erado · Clientes'));
+    expect(find.text('Editar'), findsNothing);
+    expect(find.text('Renomear'), findsOneWidget);
+  });
+
+  testWidgets('editar: vem preenchido e envia só o que mudou', (tester) async {
+    conta(nome: 'usuario', admin: true);
+    await abrirCartao(tester, MyGroupPeerCard(peer: pc()));
+    await editarPeloMenu(tester);
+    expect(binding.pedidos.map((p) => p['pedido']),
+        ['get /api/dispositivos/123456789']);
+    expect(find.text('Editar dispositivo'), findsOneWidget);
+    final campos = find.byType(TextField);
+    expect(tester.widget<TextField>(campos.at(0)).controller!.text,
+        '123 456 789');
+    expect(tester.widget<TextField>(campos.at(0)).enabled, isFalse);
+    expect(
+        tester.widget<TextField>(campos.at(1)).controller!.text, 'Nome erado');
+    expect(tester.widget<TextField>(campos.at(2)).controller!.text, 'Clientes');
+    await imagem('janela-editar-1366');
+
+    await tester.enterText(campos.at(1), 'Nome certo');
+    await tester.tap(find.text('Salvar'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(binding.pedidos.last, {
+      'pedido': 'put /api/dispositivos/123456789',
+      'corpo': {'nome': 'Nome certo'}
+    });
+    await esperarToast(tester);
+    expect(find.byType(CustomAlertDialog), findsNothing);
+    // Nunca conectado daqui: gravar o nome local faria ele aparecer em Recentes.
+    expect(binding.nomesLocais, isEmpty);
+  });
+
+  testWidgets('editar em Recentes: muda o grupo e acerta o nome local',
+      (tester) async {
+    conta(nome: 'usuario', admin: true);
+    binding.noHistorico = true;
+    await abrirCartao(tester, RecentPeerCard(peer: pc()));
+    await botaoDireito(tester, find.text('Nome erado · Clientes'));
+    expect(find.text('Renomear'), findsNothing);
+    await tester.ensureVisible(find.text('Editar'));
+    await tester.tap(find.text('Editar'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).at(2), 'igreja');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Igreja São João').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Salvar'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(binding.pedidos.last, {
+      'pedido': 'put /api/dispositivos/123456789',
+      'corpo': {'grupo_id': 7}
+    });
+    await esperarToast(tester);
+    expect(binding.nomesLocais, {'123456789': 'Nome erado'});
+    expect(binding.recentesRecarregados, 1);
+  });
+
+  testWidgets('grupo arquivado continua escolhido e não é enviado',
+      (tester) async {
+    conta(nome: 'usuario', admin: true);
+    binding.dispositivo['grupo'] = {'id': 9, 'nome': 'Antigos'};
+    await abrirCartao(tester, MyGroupPeerCard(peer: pc()));
+    await editarPeloMenu(tester);
+    final campos = find.byType(TextField);
+    expect(tester.widget<TextField>(campos.at(2)).controller!.text, 'Antigos');
+    await tester.tap(find.text('Salvar'));
+    await tester.pump();
+    await esperarToast(tester);
+    expect(find.byType(CustomAlertDialog), findsNothing);
+    expect(binding.pedidos.length, 1, reason: 'sem mudança, sem pedido');
+  });
+
+  testWidgets('dispositivo fora do painel abre a janela de adicionar',
+      (tester) async {
+    conta(nome: 'usuario', admin: true);
+    binding.statusEditar = 404;
+    binding.noHistorico = true;
+    await abrirCartao(tester, RecentPeerCard(peer: pc()));
+    await editarPeloMenu(tester);
+    expect(binding.pedidos.map((p) => p['pedido']), [
+      'get /api/dispositivos/123456789',
+      'get /api/dispositivos/opcoes'
+    ]);
+    expect(find.text('Adicionar dispositivo'), findsOneWidget);
+    expect(
+        tester
+            .widget<TextField>(find.byType(TextField).at(0))
+            .controller!
+            .text,
+        '123 456 789');
+    await esperarToast(tester);
+    final campos = find.byType(TextField);
+    expect(
+        tester.widget<TextField>(campos.at(1)).controller!.text, 'Nome daqui');
+    await tester.enterText(campos.at(1), 'Nome certo');
+    await tester.tap(find.text('Adicionar'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(binding.pedidos.last['corpo'],
+        {'rustdesk_id': '123456789', 'nome': 'Nome certo', 'grupo_id': null});
+    await esperarToast(tester);
+    expect(binding.nomesLocais, {'123456789': 'Nome certo'});
+    expect(binding.recentesRecarregados, 1);
+  });
+
+  testWidgets('sem nome no painel, trocar o grupo não apaga o nome daqui',
+      (tester) async {
+    conta(nome: 'usuario', admin: true);
+    binding.noHistorico = true;
+    binding.dispositivo['nome'] = '';
+    binding.dispositivo['grupo'] = null;
+    await abrirCartao(tester, RecentPeerCard(peer: pc()));
+    await editarPeloMenu(tester);
+    await tester.enterText(find.byType(TextField).at(2), 'clientes');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Clientes').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Salvar'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(binding.pedidos.last['corpo'], {'grupo_id': 3});
+    await esperarToast(tester);
+    expect(binding.nomesLocais, isEmpty);
   });
 }

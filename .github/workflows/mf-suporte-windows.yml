@@ -87,6 +87,7 @@ jobs:
         run: |
           flutter analyze --no-fatal-infos --no-fatal-warnings \
             lib/common/widgets/mf_tela_inicial.dart lib/common/widgets/peer_tab_page.dart \
+            lib/common/widgets/peer_card.dart \
             lib/desktop/pages/desktop_home_page.dart test/mf_tela_inicial_test.dart
 
       - name: Testar as telas e gerar as imagens

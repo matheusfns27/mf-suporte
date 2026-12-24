@@ -843,6 +843,9 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("mf-add-device-ok-tip", "Dispositivo adicionado. Ele aparece em Dispositivos acessíveis."),
         ("mf-add-device-denied-tip", "Sua conta não pode adicionar dispositivos."),
         ("mf-add-device-error-tip", "Não foi possível falar com o painel agora. Tente de novo."),
+        ("mf-edit-device", "Editar dispositivo"),
+        ("mf-edit-device-ok-tip", "Dispositivo atualizado."),
+        ("mf-edit-device-missing-tip", "Este dispositivo ainda não está no painel. Confira os dados para adicionar."),
         // MF Suporte: atualização pedida pelo usuário (src/updater/manual.rs).
         ("mf-update-check", "Buscar atualizações"),
         ("mf-update-checking", "Buscando atualizações…"),
