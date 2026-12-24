@@ -90,10 +90,24 @@ fn local() -> Option<String> {
     valido(&texto).then_some(texto)
 }
 
-/// As duas cópias da conta do usuário. A das opções é a que o instalador leva para o serviço novo.
+/// Na conta do usuário. A cópia nas opções é a que o instalador leva para o serviço novo, e só existe sem o programa
+/// instalado: gravar as opções deixa o arquivo do usuário mais novo que o do serviço, e reinstalar por cima trocaria
+/// as opções do serviço (proxy, lista de IPs) pelas dessa conta. Já instalado, `pendente` entrega ao serviço.
 fn guardar_local(texto: &str) {
     LocalConfig::set_option(MF_OPTION_TERMOS.to_owned(), texto.to_owned());
-    Config::set_option(MF_OPTION_TERMOS.to_owned(), texto.to_owned());
+    if !crate::platform::is_installed() {
+        Config::set_option(MF_OPTION_TERMOS.to_owned(), texto.to_owned());
+    }
+}
+
+/// O aceite deste processo: no serviço, só nas opções; na janela sem instalar, também na conta do usuário.
+fn para_enviar() -> Option<(String, Aceite)> {
+    [
+        Config::get_option(MF_OPTION_TERMOS),
+        LocalConfig::get_option(MF_OPTION_TERMOS),
+    ]
+    .into_iter()
+    .find_map(|texto| Aceite::ler(&texto).map(|aceite| (texto, aceite)))
 }
 
 lazy_static::lazy_static! {
@@ -176,7 +190,8 @@ pub fn aceitar(pedido: &str) -> bool {
     };
     let texto = aceite.texto();
     guardar_local(&texto);
-    if local().is_none() {
+    // Relido do disco: na memória ele existiria mesmo sem ter sido gravado.
+    if !valido(&LocalConfig::get_option_from_file(MF_OPTION_TERMOS)) {
         log::error!("MF Suporte: não foi possível guardar o aceite dos termos");
         return false;
     }
@@ -239,8 +254,7 @@ fn corpo(id: &str, uuid: &str, aceite: &Aceite, enviado_em: i64) -> Value {
 /// Chamado a cada volta do contato com o painel, depois de o cadastro (`sysinfo`) ter sido aceito. Envia uma vez por
 /// início do programa: o painel ignora repetição e repõe o aceite se o `uuid` do computador tiver mudado.
 pub fn enviar_se_preciso(id: &str) {
-    let texto = Config::get_option(MF_OPTION_TERMOS);
-    let Some(aceite) = Aceite::ler(&texto) else {
+    let Some((texto, aceite)) = para_enviar() else {
         return;
     };
     {

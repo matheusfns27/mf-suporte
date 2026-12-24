@@ -136,14 +136,26 @@ class MfTermosPagina extends StatefulWidget {
   State<MfTermosPagina> createState() => _MfTermosPaginaState();
 }
 
-class _MfTermosPaginaState extends State<MfTermosPagina> {
+class _MfTermosPaginaState extends State<MfTermosPagina>
+    with WindowListener {
   final _identificacao = TextEditingController();
   bool _aceito = false;
   bool _gravando = false;
   bool _falhou = false;
 
   @override
+  void initState() {
+    super.initState();
+    windowManager.addListener(this);
+  }
+
+  /// Fechar a janela (Alt+F4, barra de tarefas) vale como "Não aceito".
+  @override
+  void onWindowClose() => widget.aoRecusar();
+
+  @override
   void dispose() {
+    windowManager.removeListener(this);
     _identificacao.dispose();
     super.dispose();
   }

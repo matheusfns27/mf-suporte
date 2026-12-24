@@ -201,6 +201,7 @@ void main() {
         'username': 'usuario',
         'hostname': 'PC-01',
         'platform': 'Windows',
+        'device_group_name': 'Clientes',
       });
 
   /// Um cartão sozinho na janela, como nas abas da tela inicial.

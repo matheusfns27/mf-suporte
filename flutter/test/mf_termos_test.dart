@@ -10,6 +10,7 @@ import 'package:flutter_hbb/desktop/pages/install_page.dart';
 import 'package:flutter_hbb/generated_bridge.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:window_manager/window_manager.dart';
 
 Map<String, String> _textos() {
   final r = <String, String>{};
@@ -38,6 +39,18 @@ class _Binding extends Fake implements RustdeskImpl {
 
   @override
   String mainGetBuildinOption({required String key, dynamic hint}) => '';
+
+  @override
+  String getLocalFlutterOption({required String k, dynamic hint}) => '';
+
+  @override
+  bool isDisableAb({dynamic hint}) => true;
+
+  @override
+  bool isDisableAccount({dynamic hint}) => false;
+
+  @override
+  bool isDisableGroupPanel({dynamic hint}) => true;
 
   @override
   String mainGetAppNameSync({dynamic hint}) => 'MFSuporte';
@@ -151,6 +164,15 @@ void main() {
     await montar(tester, pagina(), const Size(640, 520));
     await tester.tap(find.text('Não aceito'));
     await tester.pumpAndSettle();
+    expect(recusas, 1);
+    expect(aceites, isEmpty);
+  });
+
+  testWidgets('fechar a janela vale como não aceitar', (tester) async {
+    await montar(tester, pagina(), const Size(640, 520));
+    for (final l in windowManager.listeners) {
+      l.onWindowClose();
+    }
     expect(recusas, 1);
     expect(aceites, isEmpty);
   });
