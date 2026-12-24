@@ -78,10 +78,14 @@ class _InstallPageBodyState extends State<InstallPageBody>
   final identificacao = TextEditingController();
 
   // todo move to theme.
-  final buttonStyle = OutlinedButton.styleFrom(
-    textStyle: TextStyle(fontSize: 14, fontWeight: FontWeight.normal),
-    padding: EdgeInsets.symmetric(vertical: 15, horizontal: 12),
-  );
+  // MF Suporte: parte do estilo do tema, para usar a mesma fonte do resto da tela.
+  ButtonStyle get buttonStyle => OutlinedButton.styleFrom(
+        textStyle: Theme.of(this.context)
+            .textTheme
+            .labelLarge
+            ?.copyWith(fontSize: 14, fontWeight: FontWeight.normal),
+        padding: EdgeInsets.symmetric(vertical: 15, horizontal: 12),
+      );
 
   _InstallPageBodyState() {
     controller = TextEditingController(text: bind.installInstallPath());
