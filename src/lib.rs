@@ -19,6 +19,8 @@ mod lan;
 mod mf_diagnostico;
 #[cfg(not(any(target_os = "ios")))]
 mod mf_painel;
+#[cfg(target_os = "windows")]
+mod mf_termos;
 #[cfg(not(any(target_os = "ios")))]
 mod rendezvous_mediator;
 #[cfg(not(any(target_os = "ios")))]

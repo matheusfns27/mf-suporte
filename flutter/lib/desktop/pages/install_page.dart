@@ -3,13 +3,13 @@ import 'dart:convert';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
+import 'package:flutter_hbb/common/widgets/mf_termos.dart';
 import 'package:flutter_hbb/desktop/widgets/install_directory_confirmation.dart';
 import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
 import 'package:get/get.dart';
 import 'package:path/path.dart';
-import 'package:url_launcher/url_launcher_string.dart';
 import 'package:window_manager/window_manager.dart';
 
 class InstallPage extends StatefulWidget {
@@ -29,7 +29,7 @@ class _InstallPageState extends State<InstallPage> {
         key: label,
         label: label,
         closable: false,
-        page: _InstallPageBody(
+        page: InstallPageBody(
           key: const ValueKey(label),
         )));
   }
@@ -54,14 +54,15 @@ class _InstallPageState extends State<InstallPage> {
   }
 }
 
-class _InstallPageBody extends StatefulWidget {
-  const _InstallPageBody({Key? key}) : super(key: key);
+/// Pública só para o teste de tela.
+class InstallPageBody extends StatefulWidget {
+  const InstallPageBody({Key? key}) : super(key: key);
 
   @override
-  State<_InstallPageBody> createState() => _InstallPageBodyState();
+  State<InstallPageBody> createState() => _InstallPageBodyState();
 }
 
-class _InstallPageBodyState extends State<_InstallPageBody>
+class _InstallPageBodyState extends State<InstallPageBody>
     with WindowListener {
   static const _printerStatusTimeout = Duration(seconds: 5);
 
@@ -72,6 +73,9 @@ class _InstallPageBodyState extends State<_InstallPageBody>
   final RxBool showProgress = false.obs;
   final RxBool btnEnabled = true.obs;
   final RxBool cancelEnabled = true.obs;
+  // MF Suporte: instalar só com a caixa "Li e aceito" marcada.
+  final RxBool termosAceitos = false.obs;
+  final identificacao = TextEditingController();
 
   // todo move to theme.
   final buttonStyle = OutlinedButton.styleFrom(
@@ -119,6 +123,7 @@ class _InstallPageBodyState extends State<_InstallPageBody>
   @override
   void dispose() {
     windowManager.removeListener(this);
+    identificacao.dispose();
     super.dispose();
   }
 
@@ -206,7 +211,7 @@ class _InstallPageBodyState extends State<_InstallPageBody>
                     ],
                   ),
                 ],
-              ).marginSymmetric(vertical: 2 * em),
+              ).marginSymmetric(vertical: em),
               Option(startmenu, label: 'Create start menu shortcuts')
                   .marginOnly(bottom: 7),
               Option(desktopicon, label: 'Create desktop icon')
@@ -221,36 +226,12 @@ class _InstallPageBodyState extends State<_InstallPageBody>
                     borderRadius: BorderRadius.circular(8),
                     border: Border.all(color: Colors.grey),
                   ),
-                  child: Row(
-                    children: [
-                      Icon(Icons.info_outline_rounded, size: 32)
-                          .marginOnly(right: 16),
-                      Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(translate('agreement_tip'))
-                              .marginOnly(bottom: em),
-                          InkWell(
-                            hoverColor: Colors.transparent,
-                            onTap: () => launchUrlString(
-                                'https://mfsolution.tech/privacidade.html'),
-                            child: Tooltip(
-                              message: 'https://mfsolution.tech/privacidade.html',
-                              child: Row(children: [
-                                Icon(Icons.launch_outlined, size: 16)
-                                    .marginOnly(right: 5),
-                                Text(
-                                  translate('End-user license agreement'),
-                                  style: const TextStyle(
-                                      decoration: TextDecoration.underline),
-                                )
-                              ]),
-                            ),
-                          ),
-                        ],
-                      )
-                    ],
-                  )).marginSymmetric(vertical: 2 * em),
+                  child: Obx(() => MfTermosAceite(
+                        aceito: termosAceitos.value,
+                        habilitado: btnEnabled.value,
+                        identificacao: identificacao,
+                        aoMudar: (v) => termosAceitos.value = v,
+                      ))).marginSymmetric(vertical: 1.5 * em),
               Row(
                 children: [
                   Expanded(
@@ -273,7 +254,9 @@ class _InstallPageBodyState extends State<_InstallPageBody>
                     () => ElevatedButton.icon(
                       icon: Icon(Icons.done_rounded, size: 16),
                       label: Text(translate('Accept and Install')),
-                      onPressed: btnEnabled.value ? install : null,
+                      onPressed: btnEnabled.value && termosAceitos.value
+                          ? install
+                          : null,
                       style: buttonStyle,
                     ),
                   ),
@@ -293,12 +276,12 @@ class _InstallPageBodyState extends State<_InstallPageBody>
                 ],
               )
             ],
-          ).paddingSymmetric(horizontal: 4 * em, vertical: 3 * em),
+          ).paddingSymmetric(horizontal: 4 * em, vertical: 2 * em),
         ));
   }
 
   Future<void> install() async {
-    if (!btnEnabled.value) return;
+    if (!btnEnabled.value || !termosAceitos.value) return;
     final installPath = controller.text;
     do_install() {
       btnEnabled.value = false;
@@ -316,6 +299,13 @@ class _InstallPageBodyState extends State<_InstallPageBody>
       final confirmed =
           await confirmInstallDirectory(this.context, targetPath: installPath);
       if (!mounted || !confirmed) return;
+      final guardado = await mfAceitarTermos(
+          instalacao: true, identificacao: identificacao.text);
+      if (!mounted) return;
+      if (!guardado) {
+        showToast(translate('mf-terms-error-tip'));
+        return;
+      }
       do_install();
     } finally {
       if (mounted && !showProgress.value) btnEnabled.value = true;

@@ -547,6 +547,10 @@ pub enum Data {
     /// serviço. O serviço grava, encerra as conexões abertas e responde com o estado que ficou valendo.
     #[cfg(target_os = "windows")]
     MfAccessClosed(bool),
+    /// MF Suporte: aceite dos termos. A tela manda `None` (consulta) ou o aceite novo; o serviço responde
+    /// `Some(...)` com o que está guardado nele (vazio = pendente).
+    #[cfg(target_os = "windows")]
+    MfTermos(Option<String>),
     /// MF Suporte: janela, bandeja e `--cm` -> serviço: erros contados na conta do usuário (só códigos e
     /// contagens, conferidos de novo no serviço). Responde `MfDiagnosticoRecebido`; `false` = quem respondeu não é
     /// o serviço, e quem mandou guarda.
@@ -1310,6 +1314,11 @@ async fn handle(data: Data, stream: &mut Connection) {
             }
             let state = crate::common::mf_access_closed();
             allow_err!(stream.send(&Data::MfAccessClosed(state)).await);
+        }
+        #[cfg(target_os = "windows")]
+        Data::MfTermos(texto) => {
+            let guardado = crate::mf_termos::receber(texto);
+            allow_err!(stream.send(&Data::MfTermos(Some(guardado))).await);
         }
         #[cfg(target_os = "windows")]
         Data::MfDiagnostico(eventos) => {
@@ -2173,9 +2182,11 @@ pub async fn get_rendezvous_server(ms_timeout: u64) -> (String, Vec<String>) {
 /// sempre vence, para um ajuste na tela logo depois de uma checagem não apagar a última
 /// verificação nem zerar a contagem dos 7 dias do aviso.
 ///
-/// O acesso desligado na bandeja também entra aqui: só `MfAccessClosed` o muda.
-const MF_SERVICE_UPDATE_KEYS: [&str; 4] = [
+/// O acesso desligado na bandeja também entra aqui: só `MfAccessClosed` o muda. E o aceite dos termos: só `MfTermos`.
+const MF_SERVICE_UPDATE_KEYS: &[&str] = &[
     crate::common::MF_OPTION_ACCESS_CLOSED,
+    #[cfg(target_os = "windows")]
+    crate::mf_termos::MF_OPTION_TERMOS,
     "mf-update-last-check",
     "mf-update-available",
     "mf-update-available-since",
@@ -2185,9 +2196,9 @@ fn mf_keep_service_update_keys(options: &mut HashMap<String, String>) {
     for key in MF_SERVICE_UPDATE_KEYS {
         let current = Config::get_option(key);
         if current.is_empty() {
-            options.remove(key);
+            options.remove(*key);
         } else {
-            options.insert(key.to_owned(), current);
+            options.insert((*key).to_owned(), current);
         }
     }
 }
@@ -2545,6 +2556,20 @@ pub async fn mf_set_access_closed(closed: bool) -> ResultType<()> {
         Some(Data::MfAccessClosed(state)) if state == closed => Ok(()),
         Some(_) => bail!("unexpected MF access IPC response"),
         None => bail!("MF access IPC closed"),
+    }
+}
+
+/// MF Suporte: consulta (`None`) ou entrega ao serviço o aceite dos termos. Devolve o que ficou guardado nele.
+#[cfg(target_os = "windows")]
+#[tokio::main(flavor = "current_thread")]
+pub async fn mf_termos(aceite: Option<String>) -> ResultType<String> {
+    const TIMEOUT_MS: u64 = 2_000;
+    let mut c = connect(TIMEOUT_MS, "").await?;
+    c.send(&Data::MfTermos(aceite)).await?;
+    match c.next_timeout(TIMEOUT_MS).await? {
+        Some(Data::MfTermos(Some(guardado))) => Ok(guardado),
+        Some(_) => bail!("unexpected MF terms IPC response"),
+        None => bail!("MF terms IPC closed"),
     }
 }
 

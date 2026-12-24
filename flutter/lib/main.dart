@@ -6,6 +6,7 @@ import 'package:bot_toast/bot_toast.dart';
 import 'package:desktop_multi_window/desktop_multi_window.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_hbb/common/widgets/mf_termos.dart';
 import 'package:flutter_hbb/common/widgets/overlay.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_tab_page.dart';
 import 'package:flutter_hbb/desktop/pages/install_page.dart';
@@ -134,6 +135,14 @@ Future<void> initEnv(String appType) async {
 void runMainApp(bool startService) async {
   // register uni links
   await initEnv(kAppTypeMain);
+  // MF Suporte: sem o aceite dos termos, nada abaixo daqui (atualização, conta, conexão) começa.
+  final termos = await mfTermosPendente();
+  if (termos.isNotEmpty) {
+    await mfPedirAceite(
+        instalado: termos == 'existente',
+        opcoes: getHiddenTitleBarWindowOptions(
+            size: const Size(640, 520), center: true));
+  }
   checkUpdate();
   // trigger connection status updater
   await bind.mainCheckConnectStatus();

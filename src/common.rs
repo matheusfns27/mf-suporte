@@ -2571,8 +2571,13 @@ pub const MF_PUB_KEY: &str = "oiKjFaNUc70z7hZSIr2EInKbrZaw2V4l884iKjMY3V8=";
 // serviço (ipc::Data::MfAccessClosed); fica valendo depois de reiniciar o serviço, até a bandeja abrir de novo.
 pub const MF_OPTION_ACCESS_CLOSED: &str = "mf-access-closed";
 
-/// Este computador não deve aceitar conexões nem se anunciar: serviço parado ou "Fechar" na bandeja.
+/// Este computador não deve aceitar conexões nem se anunciar: serviço parado, "Fechar" na bandeja ou programa aberto
+/// sem instalar e ainda sem o aceite dos termos.
 pub fn mf_access_off() -> bool {
+    #[cfg(target_os = "windows")]
+    if crate::mf_termos::trava() {
+        return true;
+    }
     config::option2bool("stop-service", &Config::get_option("stop-service")) || mf_access_closed()
 }
 
@@ -2586,7 +2591,7 @@ pub fn mf_access_closed() -> bool {
 // Número da release deste executável: a tag publicada é mf-v<VERSION>-r<MF_RELEASE>
 // (o workflow confere). Subir 1 a cada versão nova; nunca reiniciar nem reaproveitar,
 // mesmo se a versão do RustDesk mudar: só instala metadados assinados com N maior que este.
-pub const MF_RELEASE: u32 = 14;
+pub const MF_RELEASE: u32 = 15;
 pub const MF_GITHUB_OWNER: &str = "matheusfns27";
 pub const MF_GITHUB_REPO: &str = "mf-suporte";
 pub const MF_TAG_PREFIX: &str = "mf-v";

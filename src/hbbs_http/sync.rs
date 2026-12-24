@@ -241,6 +241,10 @@ async fn start_hbbs_sync_async() {
                         }
                     }
                 }
+                #[cfg(target_os = "windows")]
+                if info_uploaded.uploaded {
+                    crate::mf_termos::enviar_se_preciso(&id);
+                }
                 if conns.is_empty() && !idle_heartbeat_due(&url, last_sent.as_ref()) {
                     continue;
                 }

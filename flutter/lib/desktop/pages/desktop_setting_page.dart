@@ -2840,6 +2840,14 @@ class _AboutState extends State<_About> {
                       .marginSymmetric(vertical: 4.0)),
               InkWell(
                   onTap: () {
+                    launchUrlString('https://mfsolution.tech/suporte/termos.html');
+                  },
+                  child: Text(
+                    translate('mf-terms-link'),
+                    style: linkStyle,
+                  ).marginSymmetric(vertical: 4.0)),
+              InkWell(
+                  onTap: () {
                     launchUrlString('https://mfsolution.tech/privacidade.html');
                   },
                   child: Text(
