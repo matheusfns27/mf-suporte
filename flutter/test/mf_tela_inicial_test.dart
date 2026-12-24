@@ -416,6 +416,17 @@ void main() {
     expect(find.byType(CustomAlertDialog), findsOneWidget);
     expect(find.textContaining('cadastrado na empresa'), findsOneWidget);
     await imagem('janela-erro-800');
+    // Cancelar fecha e libera o botão: dá para abrir a janela de novo.
+    for (var i = 0; i < 2; i++) {
+      await tester.tap(find.text('Cancelar'));
+      await tester.pumpAndSettle();
+      expect(find.byType(CustomAlertDialog), findsNothing);
+      if (i == 0) {
+        await tester.tap(find.text('Adicionar dispositivo'));
+        await tester.pumpAndSettle();
+        expect(find.byType(CustomAlertDialog), findsOneWidget);
+      }
+    }
   });
 
   for (final tipo in PeerUiType.values) {
