@@ -599,7 +599,9 @@ void main() {
   });
 
   test('título da conexão: o nome do painel, sem "@computador"', () async {
-    gFFI.groupModel.peers.assignAll([pc()]);
+    gFFI.groupModel.peers
+      ..clear()
+      ..add(pc());
     addTearDown(gFFI.groupModel.peers.clear);
     await mfGuardarNomeDoPainel('123456789');
     expect(binding.nomesLocais, {'123456789': 'Nome erado'});
