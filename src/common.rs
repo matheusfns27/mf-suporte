@@ -2628,6 +2628,15 @@ fn apply_mf_suporte() {
     padrao.insert(keys::OPTION_IMAGE_QUALITY.to_owned(), "custom".to_owned());
     padrao.insert(keys::OPTION_CUSTOM_IMAGE_QUALITY.to_owned(), "100".to_owned());
     padrao.insert(keys::OPTION_CUSTOM_FPS.to_owned(), "30".to_owned());
+    drop(padrao);
+    // "Habilitar modificações de configuração remotas" ligada de fábrica (decisão do Matheus,
+    // 25/12/2026): quem está conectado consegue mexer na janela do MF Suporte do PC acessado.
+    // DEFAULT (não OVERWRITE): vale para instalação nova e para quem nunca mexeu na caixa;
+    // quem desmarcar grava "N" e continua desmarcado.
+    config::DEFAULT_SETTINGS.write().unwrap().insert(
+        keys::OPTION_ALLOW_REMOTE_CONFIG_MODIFICATION.to_owned(),
+        "Y".to_owned(),
+    );
 }
 
 // Marcador (LocalConfig) da correção única das qualidades já salvas.
