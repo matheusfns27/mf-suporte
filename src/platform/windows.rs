@@ -1694,7 +1694,7 @@ fn install_me_inner(options: &str, path: String, silent: bool, debug: bool) -> R
     if get_windows_installer_state(&installed_subkey)? == Some(true) {
         bail!("Cannot install the EXE package over an existing MSI installation");
     }
-    let uninstall_str = get_uninstall(false, false)?;
+    let uninstall_str = get_uninstall(false, false, false)?;
     let mut path = path.trim_end_matches('\\').to_owned();
     let (subkey, _path, start_menu, exe) = get_default_install_info();
     let mut exe = exe;
@@ -1883,6 +1883,11 @@ copy /Y \"{tmp_path}\\Uninstall {app_name}.lnk\" \"{path}\\\"
         debug,
         "install",
     )?;
+    // MF Suporte: antes de a janela nova abrir, porque é ela que entrega a caixa marcada ao serviço. A instalação
+    // silenciosa não tem a caixa e não mexe num pedido ainda não entregue.
+    if !silent {
+        crate::mf_prep::instalado(options);
+    }
     run_after_run_cmds(silent);
     Ok(())
 }
@@ -1931,12 +1936,18 @@ fn get_before_uninstall(kill_self: bool) -> ResultType<String> {
 ///   the current process as well. If `false`, it will exclude the current process from the kill
 ///   command.
 /// - `uninstall_printer`: If `true`, includes commands to uninstall the remote printer.
+/// - `mf_devolver_preparo`: MF Suporte: `true` só na desinstalação de verdade; devolve o que "Ligar a distância" mudou
+///   no Windows. A reinstalação por cima mantém.
 ///
 /// # Details
 /// The `uninstall_printer` parameter determines whether the command to uninstall the remote printer
 /// is included in the generated uninstall script. If `uninstall_printer` is `false`, the printer
 /// related command is omitted from the script.
-fn get_uninstall(kill_self: bool, uninstall_printer: bool) -> ResultType<String> {
+fn get_uninstall(
+    kill_self: bool,
+    uninstall_printer: bool,
+    mf_devolver_preparo: bool,
+) -> ResultType<String> {
     let (subkey, path, start_menu, _) = get_install_info();
     let installer_state = get_windows_installer_state(&subkey)?;
     if let Some(product_code) = get_msi_product_code(&subkey, installer_state)? {
@@ -1948,17 +1959,22 @@ fn get_uninstall(kill_self: bool, uninstall_printer: bool) -> ResultType<String>
 
     let mut uninstall_cert_cmd = "".to_string();
     let mut uninstall_printer_cmd = "".to_string();
+    let mut mf_devolver_preparo_cmd = "".to_string();
     if let Ok(exe) = std::env::current_exe() {
         if let Some(exe_path) = exe.to_str() {
             uninstall_cert_cmd = format!("\"{}\" --uninstall-cert", exe_path);
             if uninstall_printer {
                 uninstall_printer_cmd = format!("\"{}\" --uninstall-remote-printer", &exe_path);
             }
+            if mf_devolver_preparo {
+                mf_devolver_preparo_cmd = format!("\"{}\" --mf-devolver-preparo", &exe_path);
+            }
         }
     }
     Ok(format!(
         "
     {before_uninstall}
+    {mf_devolver_preparo_cmd}
     {uninstall_printer_cmd}
     {uninstall_cert_cmd}
     reg delete {subkey} /f
@@ -1993,7 +2009,7 @@ pub fn uninstall_me(kill_self: bool) -> ResultType<()> {
             }
         }
     }
-    run_cmds(get_uninstall(kill_self, true)?, true, "uninstall")
+    run_cmds(get_uninstall(kill_self, true, true)?, true, "uninstall")
 }
 
 fn write_vbs(cmds: String, tip: &str) -> ResultType<PathBuf> {

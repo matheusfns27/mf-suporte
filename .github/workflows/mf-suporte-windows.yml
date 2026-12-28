@@ -90,11 +90,12 @@ jobs:
             lib/common/widgets/peer_card.dart \
             lib/desktop/pages/desktop_home_page.dart test/mf_tela_inicial_test.dart \
             lib/common/widgets/mf_termos.dart lib/desktop/pages/install_page.dart lib/main.dart \
-            test/mf_termos_test.dart lib/common/widgets/mf_ligar.dart test/mf_ligar_test.dart
+            test/mf_termos_test.dart lib/common/widgets/mf_ligar.dart test/mf_ligar_test.dart \
+            lib/common/widgets/mf_preparo.dart lib/desktop/pages/desktop_setting_page.dart test/mf_preparo_test.dart
 
       - name: Testar as telas e gerar as imagens
         working-directory: flutter
-        run: flutter test --update-goldens test/mf_tela_inicial_test.dart test/mf_termos_test.dart test/mf_ligar_test.dart
+        run: flutter test --update-goldens test/mf_tela_inicial_test.dart test/mf_termos_test.dart test/mf_ligar_test.dart test/mf_preparo_test.dart
 
       - name: Guardar as imagens
         if: always()
@@ -295,13 +296,14 @@ jobs:
             mf_diagnostico:: \
             mf_termos:: \
             mf_ligar:: \
+            mf_prep:: \
             common::tests::parses_mf_suporte_release_url \
             common::tests::rejects_untrusted_release_urls_and_unstable_versions \
             common::tests::mf_painel_fixo_e_https \
             2>&1 | tee cargo-test-atualizacao.log
           passaram=$(sed -nE 's/^test result: ok\. ([0-9]+) passed.*/\1/p' cargo-test-atualizacao.log | awk '{s+=$1} END {print s+0}')
-          if [ "$passaram" -lt 91 ]; then
-            echo "::error::Só $passaram testes rodaram (esperado ao menos 91: 49 da atualização e do endereço do painel, 19 do diagnóstico, 6 dos termos e 17 de ligar)"
+          if [ "$passaram" -lt 135 ]; then
+            echo "::error::Só $passaram testes rodaram (esperado ao menos 135: 49 da atualização e do endereço do painel, 19 do diagnóstico, 6 dos termos, 17 de ligar e 44 de preparar)"
             exit 1
           fi
           # O endereço fixo do painel é regra de segurança: o teste dele tem de ter rodado, não só o total bater.
@@ -327,7 +329,14 @@ jobs:
             echo "::error::O teste pedido_fora_do_contrato_e_ignorado não rodou"
             exit 1
           fi
-          echo "$passaram testes de atualização, diagnóstico e termos passaram."
+          # Preparar o Windows: o que vai no cadastro é regra de privacidade; o painel não mudar a opção, de segurança.
+          for teste in preparo_identico_ao_contrato resposta_do_painel_nao_muda_o_preparo; do
+            if ! grep -Eq "$teste \.\.\. ok" cargo-test-atualizacao.log; then
+              echo "::error::O teste $teste não rodou"
+              exit 1
+            fi
+          done
+          echo "$passaram testes de atualização, diagnóstico, termos, ligar e preparar passaram."
 
       - name: find Runner.res
         # Windows: find Runner.res (compiled from ./flutter/windows/runner/Runner.rc), copy to ./Runner.res

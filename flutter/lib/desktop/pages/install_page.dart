@@ -70,6 +70,8 @@ class _InstallPageBodyState extends State<InstallPageBody>
   final RxBool startmenu = true.obs;
   final RxBool desktopicon = true.obs;
   final RxBool printer = false.obs;
+  // MF Suporte: sempre começa desmarcada, mesmo ao instalar por cima.
+  final RxBool preparar = false.obs;
   final RxBool showProgress = false.obs;
   final RxBool btnEnabled = true.obs;
   final RxBool cancelEnabled = true.obs;
@@ -220,7 +222,9 @@ class _InstallPageBodyState extends State<InstallPageBody>
                   .marginOnly(bottom: 7),
               Option(desktopicon, label: 'Create desktop icon')
                   .marginOnly(bottom: 7),
-              Option(printer, label: 'Install {$appName} Printer'),
+              Option(printer, label: 'Install {$appName} Printer')
+                  .marginOnly(bottom: 7),
+              Option(preparar, label: 'mf-prep-install'),
               Container(
                   padding: EdgeInsets.all(12),
                   decoration: BoxDecoration(
@@ -295,6 +299,7 @@ class _InstallPageBodyState extends State<InstallPageBody>
       if (startmenu.value) args += ' startmenu';
       if (desktopicon.value) args += ' desktopicon';
       if (printer.value) args += ' printer';
+      if (preparar.value) args += ' mfpreparar';
       bind.installInstallMe(options: args, path: installPath);
     }
 

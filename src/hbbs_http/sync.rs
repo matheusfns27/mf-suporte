@@ -128,6 +128,15 @@ async fn start_hbbs_sync_async() {
                 if crate::mf_ligar::rede_mudou() {
                     info_uploaded.uploaded = false;
                 }
+                // MF Suporte: a situação do preparo do Windows mudou.
+                #[cfg(target_os = "windows")]
+                if crate::mf_prep::prep_mudou() {
+                    info_uploaded.uploaded = false;
+                }
+                #[cfg(target_os = "windows")]
+                let prep_pronto = crate::mf_prep::prep_pronto();
+                #[cfg(not(target_os = "windows"))]
+                let prep_pronto = true;
                 // For Windows:
                 // We can't skip uploading sysinfo when the username is empty, because the username may
                 // always be empty before login. We also need to upload the other sysinfo info.
@@ -148,7 +157,7 @@ async fn start_hbbs_sync_async() {
                 // we still keep the comparison on other platforms for consistency.
                 let need_upload = (!info_uploaded.uploaded || info_uploaded.username.as_ref() != Some(&sys_username)) &&
                     info_uploaded.last_uploaded.map(|x| x.elapsed() >= UPLOAD_SYSINFO_TIMEOUT).unwrap_or(true);
-                if need_upload && crate::mf_ligar::rede_pronta() {
+                if need_upload && crate::mf_ligar::rede_pronta() && prep_pronto {
                     v["version"] = json!(crate::VERSION);
                     crate::mf_painel::completar_sysinfo(&mut v);
                     v["id"] = json!(id);
@@ -359,10 +368,15 @@ const BLOCKED_CONFIG_OPTIONS: &[&str] = &[
     keys::OPTION_WINDOWS_SERVICE_VIDEO_SAVE_DIRECTORY,
     "stop-service",
     crate::common::MF_OPTION_ACCESS_CLOSED,
+    // MF Suporte: preparar o Windows só se escolhe no próprio computador.
+    #[cfg(target_os = "windows")]
+    crate::mf_prep::MF_OPTION_PREPARAR,
+    #[cfg(target_os = "windows")]
+    crate::mf_prep::MF_OPTION_HIBERNAR,
     "reg_recovery",
 ];
 
-fn filter_config_options(options: &mut HashMap<String, String>) {
+pub(crate) fn filter_config_options(options: &mut HashMap<String, String>) {
     let rejected: Vec<_> = BLOCKED_CONFIG_OPTIONS
         .iter()
         .copied()

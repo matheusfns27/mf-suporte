@@ -373,6 +373,10 @@ pub fn core_main() -> Option<CoreMainAction> {
                     log::info!("Remote printer uninstalled");
                 }
                 return None;
+            } else if args[0] == "--mf-devolver-preparo" {
+                // MF Suporte: no script de desinstalação, com o serviço já removido.
+                crate::mf_prep::devolver_ao_desinstalar();
+                return None;
             }
         }
         #[cfg(target_os = "macos")]
@@ -769,7 +773,13 @@ fn import_config(path: &str) {
             log::info!("config written");
         }
     }
-    let config2: Config2 = load_path(path2.into());
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let mut config2: Config2 = load_path(path2.into());
+    #[cfg(windows)]
+    {
+        let atual: Config2 = load_path(Config2::file());
+        crate::mf_prep::manter_na_importacao(&mut config2.options, &atual.options);
+    }
     if get_modified_time(&path2) > get_modified_time(&Config2::file()) {
         if store_path(Config2::file(), config2).is_err() {
             log::info!("config2 written");

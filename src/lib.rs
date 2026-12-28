@@ -22,6 +22,8 @@ mod mf_ligar;
 #[cfg(not(any(target_os = "ios")))]
 mod mf_painel;
 #[cfg(target_os = "windows")]
+mod mf_prep;
+#[cfg(target_os = "windows")]
 mod mf_termos;
 #[cfg(not(any(target_os = "ios")))]
 mod rendezvous_mediator;

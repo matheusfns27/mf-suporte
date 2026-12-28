@@ -2817,7 +2817,11 @@ pub fn main_get_common(key: String) -> String {
     } else if key == "mf-termos-pendente" {
         // MF Suporte: "abertura" ou "existente" se a tela precisa pedir o aceite dos termos; vazio se não.
         #[cfg(target_os = "windows")]
-        return crate::mf_termos::pendente();
+        {
+            // A janela principal está abrindo: entrega também a caixa "Preparar este computador" da instalação.
+            crate::mf_prep::entregar_pedido_da_instalacao();
+            return crate::mf_termos::pendente();
+        }
         #[cfg(not(target_os = "windows"))]
         return String::new();
     } else if let Some(_pedido) = key.strip_prefix("mf-termos-aceitar:") {
@@ -2825,6 +2829,17 @@ pub fn main_get_common(key: String) -> String {
         return crate::mf_termos::aceitar(_pedido).to_string();
         #[cfg(not(target_os = "windows"))]
         return false.to_string();
+    } else if key == "mf-preparo" {
+        // MF Suporte: "Ligar a distância" nas Configurações: situação no serviço; vazio se ele não respondeu.
+        #[cfg(target_os = "windows")]
+        return crate::mf_prep::da_tela(None);
+        #[cfg(not(target_os = "windows"))]
+        return String::new();
+    } else if let Some(_pedido) = key.strip_prefix("mf-preparo-mudar:") {
+        #[cfg(target_os = "windows")]
+        return crate::mf_prep::da_tela(Some(_pedido.to_owned()));
+        #[cfg(not(target_os = "windows"))]
+        return String::new();
     } else if key == "mf-update-conns" {
         // MF Suporte: há sessão remota ativa? (pergunta do modo aviso espera ela acabar)
         #[cfg(target_os = "windows")]
@@ -2893,7 +2908,10 @@ pub fn main_get_common_sync(key: String) -> SyncReturn<String> {
         return SyncReturn("error:unsupported".to_owned());
     }
     // MF Suporte: rede e IPC; só pelo caminho assíncrono.
-    if key.starts_with("mf-update-") || key.starts_with("mf-termos-") {
+    if key.starts_with("mf-update-")
+        || key.starts_with("mf-termos-")
+        || key.starts_with("mf-preparo")
+    {
         return SyncReturn("error:unsupported".to_owned());
     }
     SyncReturn(main_get_common(key))
