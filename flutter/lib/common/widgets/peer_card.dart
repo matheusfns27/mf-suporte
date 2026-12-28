@@ -15,6 +15,7 @@ import '../../models/peer_model.dart';
 import '../../models/platform_model.dart';
 import '../../desktop/widgets/material_mod_popup_menu.dart' as mod_menu;
 import '../../desktop/widgets/popup_menu.dart';
+import 'mf_ligar.dart';
 import 'mf_tela_inicial.dart';
 import 'dart:math' as math;
 
@@ -910,6 +911,20 @@ abstract class BasePeerCard extends StatelessWidget {
     );
   }
 
+  /// MF Suporte: pede ao painel que outro computador da mesma rede ligue este (mf_ligar.dart).
+  @protected
+  MenuEntryBase<String> _mfLigarAction(String id) {
+    return MenuEntryButton<String>(
+      childBuilder: (TextStyle? style) => Text(
+        translate('mf-wake-device'),
+        style: style,
+      ),
+      proc: () => mfLigarComputador(id),
+      padding: menuPadding,
+      dismissOnClicked: true,
+    );
+  }
+
   @protected
   MenuEntryBase<String> _renameAction(String id) {
     return MenuEntryButton<String>(
@@ -1402,6 +1417,9 @@ class MyGroupPeerCard extends BasePeerCard {
     }
     if (mfPodeEditar(peer.id)) {
       menuItems.add(_mfEditAction(peer.id));
+    }
+    if (!peer.online && mfNoPainel(peer.id)) {
+      menuItems.add(_mfLigarAction(peer.id));
     }
     // menuItems.add(MenuEntryDivider());
     // menuItems.add(_renameAction(peer.id));

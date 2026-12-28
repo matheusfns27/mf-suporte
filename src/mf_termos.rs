@@ -116,6 +116,12 @@ fn gravado() -> bool {
     valido(&LocalConfig::get_option_from_file(MF_OPTION_TERMOS))
 }
 
+/// O aceite basta para a janela principal abrir? Sem instalar, só gravado: é o que `trava` confere. Instalado, uma
+/// conta do Windows que não consegue gravar a configuração não pode ficar sem a janela.
+fn basta(sem_instalar: bool, gravado: bool) -> bool {
+    !sem_instalar || gravado
+}
+
 /// Logo depois de instalar, o serviço já consta como rodando mas ainda não responde: insiste por 2 minutos.
 fn entregar_depois(texto: String) {
     std::thread::spawn(move || {
@@ -165,13 +171,21 @@ pub fn pendente() -> String {
                 if local.is_none() {
                     guardar_local(&do_servico);
                 }
-                return String::new();
+                let gravado = gravado();
+                if !gravado {
+                    log::error!("MF Suporte: não foi possível guardar nesta conta o aceite dos termos");
+                }
+                if basta(*SEM_INSTALAR, gravado) {
+                    return String::new();
+                }
+                return forma_ao_abrir().to_owned();
             }
             Ok(_) => {
                 // Aceito com o serviço parado, ou na instalação: entrega agora.
                 if let Some(texto) = &local {
                     if let Err(err) = crate::ipc::mf_termos(Some(texto.clone())) {
                         log::warn!("MF Suporte: aceite não entregue ao serviço: {err}");
+                        entregar_depois(texto.clone());
                     }
                 }
             }
@@ -183,7 +197,7 @@ pub fn pendente() -> String {
             }
         }
     }
-    if local.is_some() {
+    if local.is_some() && basta(*SEM_INSTALAR, gravado()) {
         String::new()
     } else {
         forma_ao_abrir().to_owned()
@@ -198,7 +212,9 @@ fn forma_ao_abrir() -> &'static str {
     }
 }
 
-/// Aceite dado na tela: `{"instalacao": bool, "identificacao": "..."}`. `true` só se ficou guardado.
+/// Aceite dado na tela: `{"instalacao": bool, "identificacao": "..."}`. Sem instalar, `true` só se ficou guardado.
+/// Já instalado, a falha ao gravar vai para o log e a janela abre: o aceite segue para o serviço e, se ele também
+/// não guardar, é pedido de novo na próxima abertura.
 pub fn aceitar(pedido: &str) -> bool {
     let pedido: Value = serde_json::from_str(pedido).unwrap_or_default();
     let aceite = Aceite {
@@ -214,15 +230,19 @@ pub fn aceitar(pedido: &str) -> bool {
     };
     let texto = aceite.texto();
     guardar_local(&texto);
-    if !gravado() {
+    let gravado = gravado();
+    if !gravado {
+        log::error!("MF Suporte: não foi possível guardar nesta conta o aceite dos termos");
+    }
+    if !basta(*SEM_INSTALAR, gravado) {
         guardar_local("");
-        log::error!("MF Suporte: não foi possível guardar o aceite dos termos");
         return false;
     }
     if crate::platform::is_self_service_running() {
-        // Se falhar, `pendente` entrega na próxima abertura.
-        if let Err(err) = crate::ipc::mf_termos(Some(texto)) {
+        // Se falhar também depois, `pendente` entrega na próxima abertura.
+        if let Err(err) = crate::ipc::mf_termos(Some(texto.clone())) {
             log::warn!("MF Suporte: aceite não entregue ao serviço: {err}");
+            entregar_depois(texto);
         }
     }
     true
@@ -394,6 +414,15 @@ mod tests {
         assert!(!substitui(&aceite(1).texto(), &aceite(1)));
         assert!(!substitui(&aceite(2).texto(), &aceite(1)));
         assert!(substitui(&aceite(1).texto(), &aceite(2)));
+    }
+
+    #[test]
+    fn sem_instalar_so_segue_com_o_aceite_gravado() {
+        assert!(!basta(true, false));
+        assert!(basta(true, true));
+        // Instalado, a falha ao gravar não segura a janela.
+        assert!(basta(false, false));
+        assert!(basta(false, true));
     }
 
     #[test]

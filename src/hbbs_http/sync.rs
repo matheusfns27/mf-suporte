@@ -124,6 +124,10 @@ async fn start_hbbs_sync_async() {
                     info_uploaded.uploaded = false;
                     *PRO.lock().unwrap() = false;
                 }
+                // MF Suporte: a rede local mudou: reenvia o cadastro.
+                if crate::mf_ligar::rede_mudou() {
+                    info_uploaded.uploaded = false;
+                }
                 // For Windows:
                 // We can't skip uploading sysinfo when the username is empty, because the username may
                 // always be empty before login. We also need to upload the other sysinfo info.
@@ -144,7 +148,7 @@ async fn start_hbbs_sync_async() {
                 // we still keep the comparison on other platforms for consistency.
                 let need_upload = (!info_uploaded.uploaded || info_uploaded.username.as_ref() != Some(&sys_username)) &&
                     info_uploaded.last_uploaded.map(|x| x.elapsed() >= UPLOAD_SYSINFO_TIMEOUT).unwrap_or(true);
-                if need_upload {
+                if need_upload && crate::mf_ligar::rede_pronta() {
                     v["version"] = json!(crate::VERSION);
                     crate::mf_painel::completar_sysinfo(&mut v);
                     v["id"] = json!(id);
@@ -258,12 +262,23 @@ async fn start_hbbs_sync_async() {
                 }
                 let modified_at = LocalConfig::get_option("strategy_timestamp").parse::<i64>().unwrap_or(0);
                 v["modified_at"] = json!(modified_at);
+                let ligar_feito = crate::mf_ligar::feitos();
+                if !ligar_feito.is_empty() {
+                    v["mf_ligar_feito"] = json!(ligar_feito);
+                }
                 let response = crate::post_request(url, v.to_string(), "").await;
                 if let Err(err) = &response {
                     hbb_common::throttled_log!(API_LOG_INTERVAL, warn, "Heartbeat failed: {err:?}");
                 }
                 if let Ok(s) = response {
                     if let Ok(mut rsp) = serde_json::from_str::<HashMap::<&str, Value>>(&s) {
+                        // MF Suporte: recusado pelo painel (limite de pedidos, por exemplo), confirma no próximo.
+                        if !rsp.contains_key("error") {
+                            crate::mf_ligar::confirmar(&ligar_feito);
+                        }
+                        if let Some(pedidos) = rsp.remove("mf_ligar") {
+                            crate::mf_ligar::receber(&pedidos);
+                        }
                         if rsp.remove("sysinfo").is_some() {
                             info_uploaded.uploaded = false;
                             config::Status::set("sysinfo_hash", "".to_owned());

@@ -2591,7 +2591,7 @@ pub fn mf_access_closed() -> bool {
 // Número da release deste executável: a tag publicada é mf-v<VERSION>-r<MF_RELEASE>
 // (o workflow confere). Subir 1 a cada versão nova; nunca reiniciar nem reaproveitar,
 // mesmo se a versão do RustDesk mudar: só instala metadados assinados com N maior que este.
-pub const MF_RELEASE: u32 = 15;
+pub const MF_RELEASE: u32 = 16;
 pub const MF_GITHUB_OWNER: &str = "matheusfns27";
 pub const MF_GITHUB_REPO: &str = "mf-suporte";
 pub const MF_TAG_PREFIX: &str = "mf-v";

@@ -90,11 +90,11 @@ jobs:
             lib/common/widgets/peer_card.dart \
             lib/desktop/pages/desktop_home_page.dart test/mf_tela_inicial_test.dart \
             lib/common/widgets/mf_termos.dart lib/desktop/pages/install_page.dart lib/main.dart \
-            test/mf_termos_test.dart
+            test/mf_termos_test.dart lib/common/widgets/mf_ligar.dart test/mf_ligar_test.dart
 
       - name: Testar as telas e gerar as imagens
         working-directory: flutter
-        run: flutter test --update-goldens test/mf_tela_inicial_test.dart test/mf_termos_test.dart
+        run: flutter test --update-goldens test/mf_tela_inicial_test.dart test/mf_termos_test.dart test/mf_ligar_test.dart
 
       - name: Guardar as imagens
         if: always()
@@ -294,13 +294,14 @@ jobs:
             updater:: \
             mf_diagnostico:: \
             mf_termos:: \
+            mf_ligar:: \
             common::tests::parses_mf_suporte_release_url \
             common::tests::rejects_untrusted_release_urls_and_unstable_versions \
             common::tests::mf_painel_fixo_e_https \
             2>&1 | tee cargo-test-atualizacao.log
           passaram=$(sed -nE 's/^test result: ok\. ([0-9]+) passed.*/\1/p' cargo-test-atualizacao.log | awk '{s+=$1} END {print s+0}')
-          if [ "$passaram" -lt 40 ]; then
-            echo "::error::Só $passaram testes rodaram (esperado ao menos 40: 16 da atualização, 19 do diagnóstico e 5 dos termos)"
+          if [ "$passaram" -lt 91 ]; then
+            echo "::error::Só $passaram testes rodaram (esperado ao menos 91: 49 da atualização e do endereço do painel, 19 do diagnóstico, 6 dos termos e 17 de ligar)"
             exit 1
           fi
           # O endereço fixo do painel é regra de segurança: o teste dele tem de ter rodado, não só o total bater.
@@ -315,6 +316,15 @@ jobs:
           fi
           if ! grep -Eq 'pedido_dos_termos_identico_ao_contrato \.\.\. ok' cargo-test-atualizacao.log; then
             echo "::error::O teste pedido_dos_termos_identico_ao_contrato não rodou"
+            exit 1
+          fi
+          # Ligar computador: o que sai da rede local é regra de privacidade; o que se aceita do painel, de segurança.
+          if ! grep -Eq 'rede_identica_ao_contrato \.\.\. ok' cargo-test-atualizacao.log; then
+            echo "::error::O teste rede_identica_ao_contrato não rodou"
+            exit 1
+          fi
+          if ! grep -Eq 'pedido_fora_do_contrato_e_ignorado \.\.\. ok' cargo-test-atualizacao.log; then
+            echo "::error::O teste pedido_fora_do_contrato_e_ignorado não rodou"
             exit 1
           fi
           echo "$passaram testes de atualização, diagnóstico e termos passaram."

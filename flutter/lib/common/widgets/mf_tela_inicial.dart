@@ -106,26 +106,31 @@ class _Grupo {
   _Grupo(this.id, this.nome);
 }
 
-class _FalhaPainel implements Exception {
+class MfFalhaPainel implements Exception {
   final String mensagem;
   final int status; // 0 = sem resposta
-  _FalhaPainel(this.mensagem, [this.status = 0]);
+  MfFalhaPainel(this.mensagem, [this.status = 0]);
 }
 
-Future<Map<String, dynamic>> _pedir(String caminho,
-    {Object? corpo, bool alterar = false}) async {
+/// Pedido ao painel com a conta logada. Sem [corpo] é leitura, a não ser com [enviar] (POST sem corpo).
+Future<Map<String, dynamic>> mfPedirAoPainel(String caminho,
+    {Object? corpo, bool alterar = false, bool enviar = false}) async {
   final http.Response resp;
   try {
     final uri = Uri.parse('${await bind.mainGetApiServer()}$caminho');
     final cabecalhos = getHttpHeaders();
     cabecalhos['Content-Type'] = 'application/json';
-    resp = corpo == null
-        ? await http.get(uri, headers: cabecalhos)
-        : await (alterar ? http.put : http.post)(uri,
-            headers: cabecalhos, body: jsonEncode(corpo));
+    if (enviar) {
+      resp = await http.post(uri, headers: cabecalhos);
+    } else if (corpo == null) {
+      resp = await http.get(uri, headers: cabecalhos);
+    } else {
+      resp = await (alterar ? http.put : http.post)(uri,
+          headers: cabecalhos, body: jsonEncode(corpo));
+    }
   } catch (e) {
     debugPrint('mf dispositivos: sem resposta do painel');
-    throw _FalhaPainel(translate('mf-add-device-error-tip'));
+    throw MfFalhaPainel(translate('mf-add-device-error-tip'));
   }
   Map<String, dynamic> dados = {};
   try {
@@ -133,10 +138,10 @@ Future<Map<String, dynamic>> _pedir(String caminho,
   } catch (_) {
     // resposta que não é do painel (proxy, bloqueio): cai na mensagem genérica
   }
-  if (resp.statusCode == 200 || resp.statusCode == 201) return dados;
+  if (const [200, 201, 202].contains(resp.statusCode)) return dados;
   if (resp.statusCode == 401) await gFFI.userModel.reset(resetOther: true);
   final erro = dados['error'];
-  throw _FalhaPainel(
+  throw MfFalhaPainel(
       erro is String && erro.isNotEmpty
           ? erro
           : translate('mf-add-device-error-tip'),
@@ -179,9 +184,9 @@ Future<Map<String, dynamic>?> _buscar(String caminho,
   final aviso = gFFI.dialogManager
       .showLoading(translate('Waiting'), onCancel: () => cancelado = true);
   try {
-    final r = await _pedir(caminho);
+    final r = await mfPedirAoPainel(caminho);
     return cancelado ? null : r;
-  } on _FalhaPainel catch (e) {
+  } on MfFalhaPainel catch (e) {
     if (cancelado) return null;
     if (subir404 && e.status == 404) rethrow;
     showToast(e.mensagem);
@@ -199,12 +204,15 @@ List<_Grupo> _grupos(Map<String, dynamic> r) => [
 
 final _reIdPainel = RegExp(r'^[A-Za-z0-9_-]{3,32}$');
 
-/// A conta pode editar este dispositivo no painel? Endereço IP ou ID de outro servidor não existe lá.
-bool mfPodeEditar(String id) =>
+/// Há conta logada e o ID pode existir no painel? Endereço IP ou ID de outro servidor não existe lá.
+bool mfNoPainel(String id) =>
     !bind.isDisableAccount() &&
     gFFI.userModel.isLogin &&
-    gFFI.userModel.isAdmin.value &&
     _reIdPainel.hasMatch(id);
+
+/// A conta pode editar este dispositivo no painel?
+bool mfPodeEditar(String id) =>
+    mfNoPainel(id) && gFFI.userModel.isAdmin.value;
 
 /// Janela de nome e grupo com o que está no painel. [aoSalvar] recarrega a aba de quem chamou.
 Future<void> mfEditarDispositivo(String id, {VoidCallback? aoSalvar}) async {
@@ -227,7 +235,7 @@ Future<void> mfEditarDispositivo(String id, {VoidCallback? aoSalvar}) async {
         nomeInicial: r['nome'] as String? ?? '',
         grupoInicial: atual,
         aoSalvar: aoSalvar);
-  } on _FalhaPainel {
+  } on MfFalhaPainel {
     cadastrar = true; // 404: ainda não está no painel
   } catch (e) {
     debugPrint('mf dispositivos: falha ao abrir a edição');
@@ -320,11 +328,11 @@ Future<void> _janela(List<_Grupo> grupos,
             if (escolhido.id != inicial.id) 'grupo_id': novoGrupo,
           };
           if (mudou.isNotEmpty) {
-            await _pedir('/api/dispositivos/$rid',
+            await mfPedirAoPainel('/api/dispositivos/$rid',
                 corpo: mudou, alterar: true);
           }
         } else {
-          await _pedir('/api/dispositivos', corpo: {
+          await mfPedirAoPainel('/api/dispositivos', corpo: {
             'rustdesk_id': rid,
             'nome': novoNome,
             'grupo_id': novoGrupo,
@@ -339,7 +347,7 @@ Future<void> _janela(List<_Grupo> grupos,
             editar ? 'mf-edit-device-ok-tip' : 'mf-add-device-ok-tip'));
         aoSalvar?.call();
         await UserModel.updateOtherModels();
-      } on _FalhaPainel catch (e) {
+      } on MfFalhaPainel catch (e) {
         erro.value = e.mensagem;
       } finally {
         enviando.value = false;

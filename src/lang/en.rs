@@ -321,6 +321,14 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("mf-edit-device", "Edit device"),
         ("mf-edit-device-ok-tip", "Device updated."),
         ("mf-edit-device-missing-tip", "This device isn't in the panel yet. Check the details to add it."),
+        // MF Suporte: "Ligar computador remotamente" (mf_ligar.dart).
+        ("mf-wake-device", "Turn on computer remotely"),
+        ("mf-wake-sending", "Sending the signal…"),
+        ("mf-wake-sent", "Signal sent. Waiting for the computer to turn on…"),
+        ("mf-wake-on", "The computer is on."),
+        ("mf-wake-not-sent", "No computer on the network sent the signal. Try again."),
+        ("mf-wake-no-answer", "The computer did not respond."),
+        ("mf-wake-no-answer-tip", "Check that it is plugged in and connected by network cable, and that Wake-on-LAN is enabled in the BIOS."),
         // MF Suporte: atualização pedida pelo usuário (src/updater/manual.rs).
         ("mf-update-check", "Check for updates"),
         ("mf-update-checking", "Checking for updates…"),
